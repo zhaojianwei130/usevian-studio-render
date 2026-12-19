@@ -1,0 +1,1125 @@
+{
+  "version": 1,
+  "note": "由总负责人按《时间轴与文字层规范》1.0 生成并逐条手算核对。浮点值保留 6 位小数，比较时容差 1e-6（easing 为 1e-9，motion 为 0.5 像素）。",
+  "timeline": [
+    {
+      "name": "三个场景，两种转场",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 3000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 4000,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 500
+          }
+        },
+        {
+          "duration_ms": 2000,
+          "transition_in": {
+            "type": "slide_left",
+            "duration_ms": 400
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0,
+          2500,
+          6100
+        ],
+        "total_ms": 8100,
+        "frames": 243,
+        "audio_samples": 388800
+      }
+    },
+    {
+      "name": "时长不是整帧",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 1010,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 300
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0,
+          700
+        ],
+        "total_ms": 1710,
+        "frames": 52,
+        "audio_samples": 83200
+      }
+    },
+    {
+      "name": "单个场景",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 5000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0
+        ],
+        "total_ms": 5000,
+        "frames": 150,
+        "audio_samples": 240000
+      }
+    },
+    {
+      "name": "转场正好是较短场景的一半",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 600,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 300
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0,
+          700
+        ],
+        "total_ms": 1300,
+        "frames": 39,
+        "audio_samples": 62400
+      }
+    },
+    {
+      "name": "较短场景为奇数毫秒时一半向下取整：300 可以",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 601,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 300
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0,
+          700
+        ],
+        "total_ms": 1301,
+        "frames": 40,
+        "audio_samples": 64000
+      }
+    },
+    {
+      "name": "较短场景为奇数毫秒时一半向下取整：301 不行",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 601,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 301
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "transition_too_long",
+        "at": 1
+      }
+    },
+    {
+      "name": "转场超过较短场景的一半",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 600,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 400
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "transition_too_long",
+        "at": 1
+      }
+    },
+    {
+      "name": "第一个场景有进入转场",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 300
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "first_scene_transition",
+        "at": 0
+      }
+    },
+    {
+      "name": "场景太短",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 199,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "scene_too_short",
+        "at": 1
+      }
+    },
+    {
+      "name": "none 带时长",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 100
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "invalid_transition",
+        "at": 1
+      }
+    },
+    {
+      "name": "转场太短",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 1000,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 99
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "invalid_transition",
+        "at": 1
+      }
+    },
+    {
+      "name": "没有场景",
+      "fps": 30,
+      "scenes": [],
+      "max_ms": 180000,
+      "expect": {
+        "error": "no_scene"
+      }
+    },
+    {
+      "name": "超过 3 分钟",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 100000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 80001,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "error": "too_long"
+      }
+    },
+    {
+      "name": "正好 3 分钟",
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 100000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 80000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        }
+      ],
+      "max_ms": 180000,
+      "expect": {
+        "starts_ms": [
+          0,
+          100000
+        ],
+        "total_ms": 180000,
+        "frames": 5400,
+        "audio_samples": 8640000
+      }
+    }
+  ],
+  "visibility": [
+    {
+      "fps": 30,
+      "a_ms": 0,
+      "b_ms": 1000,
+      "expect": {
+        "frames": [
+          0,
+          29
+        ]
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 1010,
+      "b_ms": 1710,
+      "expect": {
+        "frames": [
+          31,
+          51
+        ]
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 33,
+      "b_ms": 34,
+      "expect": {
+        "frames": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 34,
+      "b_ms": 66,
+      "expect": {
+        "frames": null
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 2500,
+      "b_ms": 3000,
+      "expect": {
+        "frames": [
+          75,
+          89
+        ]
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 0,
+      "b_ms": 1,
+      "expect": {
+        "frames": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "fps": 30,
+      "a_ms": 999,
+      "b_ms": 1001,
+      "expect": {
+        "frames": [
+          30,
+          30
+        ]
+      }
+    }
+  ],
+  "spans": [
+    {
+      "scene_ms": 3000,
+      "start_ms": 0,
+      "end_ms": 1800,
+      "expect": {
+        "span": [
+          0,
+          1800
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "scene_ms": 3000,
+      "start_ms": 2500,
+      "end_ms": 3500,
+      "expect": {
+        "span": [
+          2500,
+          3000
+        ],
+        "warnings": [
+          "span_truncated"
+        ]
+      }
+    },
+    {
+      "scene_ms": 3000,
+      "start_ms": 3000,
+      "end_ms": 3200,
+      "expect": {
+        "dropped": true,
+        "warnings": [
+          "span_out_of_scene"
+        ]
+      }
+    },
+    {
+      "scene_ms": 3000,
+      "start_ms": -100,
+      "end_ms": 500,
+      "expect": {
+        "error": "negative_time"
+      }
+    },
+    {
+      "scene_ms": 3000,
+      "start_ms": 500,
+      "end_ms": 500,
+      "expect": {
+        "error": "empty_span"
+      }
+    },
+    {
+      "scene_ms": 3000,
+      "start_ms": 0,
+      "end_ms": 3000,
+      "expect": {
+        "span": [
+          0,
+          3000
+        ],
+        "warnings": []
+      }
+    }
+  ],
+  "trim": [
+    {
+      "in_ms": 0,
+      "out_ms": 4000,
+      "speed": 2,
+      "scene_ms": 3000,
+      "samples": [
+        0,
+        1000,
+        1999,
+        2000,
+        2500
+      ],
+      "expect": {
+        "shown_ms": 2000,
+        "src_ms": [
+          [
+            0,
+            0
+          ],
+          [
+            1000,
+            2000
+          ],
+          [
+            1999,
+            3998
+          ],
+          [
+            2000,
+            3999
+          ],
+          [
+            2500,
+            3999
+          ]
+        ]
+      }
+    },
+    {
+      "in_ms": 500,
+      "out_ms": 2000,
+      "speed": 1.5,
+      "scene_ms": 2000,
+      "samples": [
+        0,
+        500,
+        999,
+        1000,
+        1500
+      ],
+      "expect": {
+        "shown_ms": 1000,
+        "src_ms": [
+          [
+            0,
+            500
+          ],
+          [
+            500,
+            1250
+          ],
+          [
+            999,
+            1998.5
+          ],
+          [
+            1000,
+            1999
+          ],
+          [
+            1500,
+            1999
+          ]
+        ]
+      }
+    },
+    {
+      "in_ms": 1000,
+      "out_ms": 1700,
+      "speed": 0.75,
+      "scene_ms": 800,
+      "samples": [
+        0,
+        600,
+        800
+      ],
+      "expect": {
+        "shown_ms": 933,
+        "src_ms": [
+          [
+            0,
+            1000
+          ],
+          [
+            600,
+            1450
+          ],
+          [
+            800,
+            1600
+          ]
+        ]
+      }
+    },
+    {
+      "in_ms": 0,
+      "out_ms": 1000,
+      "speed": 1,
+      "scene_ms": 1000,
+      "samples": [
+        0,
+        999,
+        1000
+      ],
+      "expect": {
+        "shown_ms": 1000,
+        "src_ms": [
+          [
+            0,
+            0
+          ],
+          [
+            999,
+            999
+          ],
+          [
+            1000,
+            999
+          ]
+        ]
+      }
+    }
+  ],
+  "rect": [
+    {
+      "canvas": {
+        "width": 1080,
+        "height": 1920
+      },
+      "rect": {
+        "x": 0,
+        "y": 0,
+        "w": 1,
+        "h": 1
+      },
+      "expect": {
+        "left": 0,
+        "top": 0,
+        "width": 1080,
+        "height": 1920
+      }
+    },
+    {
+      "canvas": {
+        "width": 1080,
+        "height": 1920
+      },
+      "rect": {
+        "x": 0.1,
+        "y": 0.05,
+        "w": 0.3333,
+        "h": 0.5
+      },
+      "expect": {
+        "left": 108,
+        "top": 96,
+        "width": 360,
+        "height": 960
+      }
+    },
+    {
+      "canvas": {
+        "width": 1080,
+        "height": 1920
+      },
+      "rect": {
+        "x": 0.5,
+        "y": 0.5,
+        "w": 0.5,
+        "h": 0.5
+      },
+      "expect": {
+        "left": 540,
+        "top": 960,
+        "width": 540,
+        "height": 960
+      }
+    },
+    {
+      "canvas": {
+        "width": 1080,
+        "height": 1920
+      },
+      "rect": {
+        "x": 0.3333333333333333,
+        "y": 0,
+        "w": 0.3333333333333333,
+        "h": 0.1
+      },
+      "expect": {
+        "left": 360,
+        "top": 0,
+        "width": 360,
+        "height": 192
+      }
+    },
+    {
+      "canvas": {
+        "width": 1080,
+        "height": 1350
+      },
+      "rect": {
+        "x": 0.0005,
+        "y": 0.0005,
+        "w": 0.999,
+        "h": 0.999
+      },
+      "expect": {
+        "left": 1,
+        "top": 1,
+        "width": 1078,
+        "height": 1348
+      }
+    }
+  ],
+  "easing": [
+    {
+      "easing": "linear",
+      "values": [
+        [
+          0,
+          0
+        ],
+        [
+          0.25,
+          0.25
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.75,
+          0.75
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "easing": "ease_in_cubic",
+      "values": [
+        [
+          0,
+          0
+        ],
+        [
+          0.25,
+          0.015625
+        ],
+        [
+          0.5,
+          0.125
+        ],
+        [
+          0.75,
+          0.421875
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "easing": "ease_out_cubic",
+      "values": [
+        [
+          0,
+          0
+        ],
+        [
+          0.25,
+          0.578125
+        ],
+        [
+          0.5,
+          0.875
+        ],
+        [
+          0.75,
+          0.984375
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "easing": "ease_in_out_cubic",
+      "values": [
+        [
+          0,
+          0
+        ],
+        [
+          0.25,
+          0.0625
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.75,
+          0.9375
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    }
+  ],
+  "motion": [
+    {
+      "name": "放大，居中",
+      "rect_px": [
+        1080,
+        1920
+      ],
+      "source": [
+        1000,
+        1000
+      ],
+      "fit": "cover",
+      "scene_ms": 4000,
+      "motion": {
+        "from": {
+          "scale": 1,
+          "cx": 0.5,
+          "cy": 0.5
+        },
+        "to": {
+          "scale": 1.12,
+          "cx": 0.5,
+          "cy": 0.5
+        },
+        "easing": "linear"
+      },
+      "samples": [
+        0,
+        2000,
+        4000,
+        5000
+      ],
+      "expect": [
+        {
+          "s_ms": 0,
+          "scale": 1,
+          "left": -420,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        },
+        {
+          "s_ms": 2000,
+          "scale": 1.06,
+          "left": -477.6,
+          "top": -57.6,
+          "width": 2035.2,
+          "height": 2035.2
+        },
+        {
+          "s_ms": 4000,
+          "scale": 1.12,
+          "left": -535.2,
+          "top": -115.2,
+          "width": 2150.4,
+          "height": 2150.4
+        },
+        {
+          "s_ms": 5000,
+          "scale": 1.12,
+          "left": -535.2,
+          "top": -115.2,
+          "width": 2150.4,
+          "height": 2150.4
+        }
+      ]
+    },
+    {
+      "name": "横向平移",
+      "rect_px": [
+        1080,
+        1920
+      ],
+      "source": [
+        1000,
+        1000
+      ],
+      "fit": "cover",
+      "scene_ms": 3000,
+      "motion": {
+        "from": {
+          "scale": 1,
+          "cx": 0.3,
+          "cy": 0.5
+        },
+        "to": {
+          "scale": 1,
+          "cx": 0.7,
+          "cy": 0.5
+        },
+        "easing": "ease_in_out_cubic"
+      },
+      "samples": [
+        0,
+        750,
+        1500,
+        3000
+      ],
+      "expect": [
+        {
+          "s_ms": 0,
+          "scale": 1,
+          "left": -36,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        },
+        {
+          "s_ms": 750,
+          "scale": 1,
+          "left": -84,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        },
+        {
+          "s_ms": 1500,
+          "scale": 1,
+          "left": -420,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        },
+        {
+          "s_ms": 3000,
+          "scale": 1,
+          "left": -804,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        }
+      ]
+    },
+    {
+      "name": "平移越界被钳住",
+      "rect_px": [
+        1080,
+        1920
+      ],
+      "source": [
+        1000,
+        1000
+      ],
+      "fit": "cover",
+      "scene_ms": 2000,
+      "motion": {
+        "from": {
+          "scale": 1,
+          "cx": 0.1,
+          "cy": 0.5
+        },
+        "to": {
+          "scale": 1,
+          "cx": 0.95,
+          "cy": 0.5
+        },
+        "easing": "linear"
+      },
+      "samples": [
+        0,
+        2000
+      ],
+      "expect": [
+        {
+          "s_ms": 0,
+          "scale": 1,
+          "left": 0,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        },
+        {
+          "s_ms": 2000,
+          "scale": 1,
+          "left": -840,
+          "top": 0,
+          "width": 1920,
+          "height": 1920
+        }
+      ]
+    },
+    {
+      "name": "contain 不钳",
+      "rect_px": [
+        1080,
+        1920
+      ],
+      "source": [
+        1920,
+        1080
+      ],
+      "fit": "contain",
+      "scene_ms": 2000,
+      "motion": {
+        "from": {
+          "scale": 1,
+          "cx": 0.5,
+          "cy": 0.5
+        },
+        "to": {
+          "scale": 1.5,
+          "cx": 0.2,
+          "cy": 0.5
+        },
+        "easing": "ease_out_cubic"
+      },
+      "samples": [
+        0,
+        1000,
+        2000
+      ],
+      "expect": [
+        {
+          "s_ms": 0,
+          "scale": 1,
+          "left": 0,
+          "top": 656.25,
+          "width": 1080,
+          "height": 607.5
+        },
+        {
+          "s_ms": 1000,
+          "scale": 1.4375,
+          "left": 171.28125,
+          "top": 523.359375,
+          "width": 1552.5,
+          "height": 873.28125
+        },
+        {
+          "s_ms": 2000,
+          "scale": 1.5,
+          "left": 216,
+          "top": 504.375,
+          "width": 1620,
+          "height": 911.25
+        }
+      ]
+    }
+  ],
+  "transition": [
+    {
+      "fps": 30,
+      "scenes": [
+        {
+          "duration_ms": 3000,
+          "transition_in": {
+            "type": "none",
+            "duration_ms": 0
+          }
+        },
+        {
+          "duration_ms": 4000,
+          "transition_in": {
+            "type": "fade",
+            "duration_ms": 500
+          }
+        }
+      ],
+      "expect": [
+        {
+          "frame": 74,
+          "scene": null,
+          "p": null
+        },
+        {
+          "frame": 75,
+          "scene": 1,
+          "p": 0
+        },
+        {
+          "frame": 76,
+          "scene": 1,
+          "p": 0.066667
+        },
+        {
+          "frame": 82,
+          "scene": 1,
+          "p": 0.466667
+        },
+        {
+          "frame": 89,
+          "scene": 1,
+          "p": 0.933333
+        },
+        {
+          "frame": 90,
+          "scene": null,
+          "p": null
+        }
+      ]
+    }
+  ]
+}
