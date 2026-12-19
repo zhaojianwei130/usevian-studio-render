@@ -97,7 +97,7 @@ docker run --rm --network none usevian-studio-render
 
 验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知失败会再按 1、2、4、8、16 秒间隔重试，接收方需按作业去重。
 
-启动监听前可通过 [registerComposeExecutor](src/jobs/executor.ts) 注册实现。执行器须响应 `signal`，产物返回 `outputDir` 内普通文件的绝对路径。未注册时合成报告 `unsupported_feature`。执行器可通过异常的 `code` 报告 `invalid_manifest` 或 `unsupported_feature`，其他执行器错误和媒体探测失败归为 `compose_failed`。
+`dist/server/main.js` 启动时已注册 `src/executor` 的真实合成执行器；嵌入使用时可通过 [registerComposeExecutor](src/jobs/executor.ts) 替换实现。执行器须响应 `signal`，产物返回 `outputDir` 内普通文件的绝对路径。未注册时合成报告 `unsupported_feature`。执行器可通过异常的 `code` 报告 `invalid_manifest` 或 `unsupported_feature`，其他执行器错误和媒体探测失败归为 `compose_failed`。
 
 ## 支持的清单功能
 
