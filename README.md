@@ -98,3 +98,14 @@ docker run --rm --network none usevian-studio-render
 验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知失败会再按 1、2、4、8、16 秒间隔重试，接收方需按作业去重。
 
 启动监听前可通过 [registerComposeExecutor](src/jobs/executor.ts) 注册实现。执行器须响应 `signal`，产物返回 `outputDir` 内普通文件的绝对路径。未注册时合成报告 `unsupported_feature`。执行器可通过异常的 `code` 报告 `invalid_manifest` 或 `unsupported_feature`，其他执行器错误和媒体探测失败归为 `compose_failed`。
+
+## 支持的清单功能
+
+从 `src/executor/index.ts` 导入 `composeExecutor`，按 [执行器接口](src/executor/types.ts) 传入本次作业的本地绝对路径、取消信号和进度回调。清单和素材位于同一作业目录内，`outputDir` 是其下的独立输出目录。成功返回 `video.mp4` 和 `cover.jpg` 的绝对路径。执行器只做本地合成，作业服务负责下载、上传和回调。
+
+- 按 [v1 Schema](schema/manifest.schema.json) 和 [时间轴规范](spec/时间轴与文字层规范.md) 校验。画布宽高均为 160 至 4096 的偶数，支持背景色，固定 30 fps，默认最长 180 秒。
+- 每场景一个全画布媒体层。支持图片、视频、覆盖、包含、模糊填充、剪裁、变速、原声增益、关键帧及四种缓动。场景支持硬切和淡化，字幕与贴片一起参与转场。
+- 字幕、贴片和全局 AIGC 标识使用已转轮廓的 SVG。贴片支持直接出现、淡入、弹出和上滑。提供 AIGC 元数据时，MP4 的 `comment` 写入该对象的 JSON。
+- 支持配音、音效和带循环、淡出、配音闪避的音乐。按指定响度和 CRF 输出 H.264 视频与 48 kHz AAC 音频，纯静音也保留完整音轨。
+- 封面按 `extras.cover_at_ms` 时刻所在帧生成质量 85 的 JPEG，超过末尾时取最后一帧。字段为 `null` 时取成片中点与 1 秒中较早者。忽略 `srt` 和 `jianying`，由 Studio 生成。
+- 清单错误抛出 `invalid_manifest`，消息包含首条错误码和字段路径。数字人、空图层、多个媒体层、非全屏媒体层及 `slide_left`、`slide_up`、`zoom`、`wipe` 转场返回 `unsupported_feature`。可调用 `validateManifest` 获取字幕或贴片被截断、丢弃和不可见的警告。
