@@ -1,0 +1,96 @@
+import { mkdir, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { callback } from "./callback.ts";
+import { compose } from "./executor.ts";
+import { probe } from "./probe.ts";
+import { JobError, type Job } from "./protocol.ts";
+import { download, outputFile, upload } from "./transfer.ts";
+
+interface Limits {
+  workRoot: string;
+  maxAssetBytes: number;
+}
+
+const now = () => Math.floor(performance.now());
+
+async function execute(job: Job, limits: Limits, dir: string, signal: AbortSignal, start: number) {
+  const progress = (stage: string, percent = 0) => {
+    if (!signal.aborted) void callback(job, "progress", { stage, percent });
+  };
+  const manifestPath = join(dir, "manifest.json");
+  const assetDir = join(dir, "assets");
+  const outputDir = join(dir, "out");
+  await mkdir(assetDir);
+  await mkdir(outputDir);
+  progress("download");
+  if (job.kind === "compose") {
+    await download(job.manifest_url, manifestPath, limits.maxAssetBytes, signal);
+  }
+  const assetPaths: Record<string, string> = Object.create(null);
+  for (const [id, url] of Object.entries(job.asset_urls)) {
+    assetPaths[id] = join(assetDir, id);
+    await download(url, assetPaths[id], limits.maxAssetBytes, signal);
+  }
+  const downloaded = now();
+  const outputs: Record<string, { bytes: number; sha256: string }> = {};
+  const timings = { download_ms: downloaded - start, compose_ms: 0, upload_ms: 0, total_ms: 0 };
+  if (job.kind === "probe") {
+    const metadata = await probe(Object.values(assetPaths)[0]!, signal);
+    timings.total_ms = now() - start;
+    return { kind: job.kind, outputs, probe: metadata, timings };
+  }
+
+  let lastProgress = -Infinity;
+  const result = await compose({
+    manifestPath, assetPaths, outputDir, signal,
+    onProgress(percent) {
+      const time = performance.now();
+      if (!Number.isFinite(percent) || time - lastProgress < 2000) return;
+      lastProgress = time;
+      progress("compose", Math.max(0, Math.min(100, percent)));
+    },
+  });
+  signal.throwIfAborted();
+  const video = await outputFile(outputDir, result.video);
+  const cover = result.cover && job.output_urls.cover ? await outputFile(outputDir, result.cover) : null;
+  const metadata = await probe(video.path, signal);
+  const composed = now();
+  progress("upload");
+  outputs.video = await upload(job.output_urls.video, video, "video/mp4", signal);
+  if (cover && job.output_urls.cover) {
+    outputs.cover = await upload(job.output_urls.cover, cover, "image/jpeg", signal);
+  }
+  const end = now();
+  timings.compose_ms = composed - downloaded;
+  timings.upload_ms = end - composed;
+  timings.total_ms = end - start;
+  return { kind: job.kind, outputs, probe: metadata, timings };
+}
+
+export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
+  const start = now();
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new JobError("timeout")), job.timeout_ms);
+  const signal = AbortSignal.any([shutdown, deadline.signal]);
+  let result: Awaited<ReturnType<typeof execute>> | JobError;
+  try {
+    await mkdir(limits.workRoot, { recursive: true, mode: 0o700 });
+    const dir = join(await realpath(limits.workRoot), job.render_id);
+    // 只清理本次创建成功的目录，不能接管另一实例或上次异常退出留下的目录。
+    await mkdir(dir, { mode: 0o700 });
+    try {
+      signal.throwIfAborted();
+      result = await execute(job, limits, dir, signal, start);
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    const reason = signal.aborted ? signal.reason : error;
+    result = reason instanceof JobError ? reason : new JobError("internal");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (result instanceof JobError) await callback(job, "failed", result.payload());
+  else await callback(job, "done", result);
+}
