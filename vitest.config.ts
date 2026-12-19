@@ -1,15 +1,11 @@
 import { defineConfig } from "vitest/config";
-import path from "path";
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
-    },
-  },
   test: {
-    environment: "jsdom",
-    // exclude node_modules, build artifacts (.next/standalone copies e2e in), and the Playwright e2e directory
-    exclude: ["**/node_modules/**", "**/.next/**", "**/dist/**", "**/e2e/**"],
+    environment: "node",
+    testTimeout: 120_000,
+    hookTimeout: 60_000,
+    // 多个视频夹具并发编码会挤占同一台机器的资源。
+    maxWorkers: 2,
   },
 });

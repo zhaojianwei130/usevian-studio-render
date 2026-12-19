@@ -7,7 +7,7 @@
  * The ASS is burned in by the composer via libass (subtitles filter).
  */
 
-import { karaokeSafeMarginV } from "./safe-zone";
+import { karaokeSafeMarginV } from "./safe-zone.ts";
 
 export interface KaraokeLine {
   text: string;
@@ -139,7 +139,7 @@ function buildKaraokeLineText(text: string, durationSec: number, cfg: LineCfg): 
   return units
     .map((u, i) => {
       // last unit absorbs the remainder; when unit count exceeds total centiseconds (very short duration + long narration), the remainder can be negative — clamp to 1 to prevent \k negative values causing out-of-order display
-      const k = i === units.length - 1 ? Math.max(1, totalCs - used) : Math.max(1, Math.round((lens[i] / sumLen) * totalCs));
+      const k = i === units.length - 1 ? Math.max(1, totalCs - used) : Math.max(1, Math.round((lens[i]! / sumLen) * totalCs));
       used += k;
       const emph = cfg.emphasize && /\d/.test(u); // contains digit → price/discount/quantity, apply emphasis
       const fs = emph ? Math.round(cfg.baseFs * cfg.emphScale) : cfg.baseFs;
@@ -191,8 +191,8 @@ export function buildKaraokeLineTextFromWords(line: KaraokeLine, cfg: LineCfg): 
   const spans: { start: number; end: number }[] = [];
   let cursor = 0;
   for (const n of unitChars) {
-    const first = charTimes[Math.min(cursor, charTimes.length - 1)];
-    const last = charTimes[Math.min(cursor + Math.max(n, 1) - 1, charTimes.length - 1)];
+    const first = charTimes[Math.min(cursor, charTimes.length - 1)]!;
+    const last = charTimes[Math.min(cursor + Math.max(n, 1) - 1, charTimes.length - 1)]!;
     spans.push({ start: first.t0, end: last.t1 });
     cursor += n;
   }
@@ -200,13 +200,13 @@ export function buildKaraokeLineTextFromWords(line: KaraokeLine, cfg: LineCfg): 
   // \k ladder: unit i highlights from its start to the NEXT unit's start (gaps merge into the
   // previous word); a leading text-less {\k} covers silence before the first word
   const parts: string[] = [];
-  const leadingCs = Math.max(0, Math.round((spans[0].start - line.startTime) * 100));
+  const leadingCs = Math.max(0, Math.round((spans[0]!.start - line.startTime) * 100));
   if (leadingCs >= 3) parts.push(`{\\k${leadingCs}}`);
   for (let i = 0; i < units.length; i++) {
-    const from = spans[i].start;
-    const to = i < units.length - 1 ? Math.max(spans[i + 1].start, from) : Math.max(spans[i].end, from);
+    const from = spans[i]!.start;
+    const to = i < units.length - 1 ? Math.max(spans[i + 1]!.start, from) : Math.max(spans[i]!.end, from);
     const k = Math.max(1, Math.round((to - from) * 100));
-    const u = units[i];
+    const u = units[i]!;
     const emph = cfg.emphasize && /\d/.test(u);
     const fs = emph ? Math.round(cfg.baseFs * cfg.emphScale) : cfg.baseFs;
     const c = emph ? cfg.accentC : cfg.primaryC;

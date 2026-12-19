@@ -20,7 +20,7 @@ import {
   type OverlayFilterItem,
   type OverlayFiltergraphOptions,
   type OverlayFiltergraphResult,
-} from "@/lib/ecommerce-overlays";
+} from "../ecommerce-overlays.ts";
 
 export {
   buildBaseOverlayFiltergraph as buildOverlayFiltergraph,
@@ -328,7 +328,7 @@ export function normalizeEcommerceOverlayRequests(
 
 /**
  * Rasterize normalized SVG e-commerce overlay cards into transparent PNG files on disk.
- * Falls back gracefully (empty list + warning) if sharp is unavailable so video composition never crashes.
+ * 贴片是作业明确要求的内容，加载失败时必须让作业失败。
  */
 export async function renderEcommerceOverlaysToFiles(
   items: NormalizedEcommerceOverlayItem[],
@@ -336,27 +336,19 @@ export async function renderEcommerceOverlaysToFiles(
 ): Promise<{ overlays: RenderedEcommerceOverlayAsset[]; warning?: string }> {
   if (items.length === 0) return { overlays: [] };
 
-  let sharpMod: typeof import("sharp");
-  try {
-    sharpMod = (await import("sharp")).default as unknown as typeof import("sharp");
-  } catch (error) {
-    console.warn("[compose] sharp unavailable for e-commerce SVG overlay rasterization; skipping overlays:", error);
-    return { overlays: [], warning: "ecommerce_overlay_raster_unavailable" };
-  }
+  const { default: sharp } = await import("sharp");
 
   await mkdir(outputDir, { recursive: true });
   const rendered: RenderedEcommerceOverlayAsset[] = [];
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  for (const [i, item] of items.entries()) {
     const svg = renderEcommerceOverlaySvg(item.spec, {
       width: item.width,
       height: item.height,
       idPrefix: `cf-ov-${i + 1}`,
     });
     const imagePath = join(outputDir, `overlay_${i + 1}_${item.spec.type}.png`);
-    const sharpFn = sharpMod as unknown as (input: Buffer) => { png: () => { toFile: (p: string) => Promise<unknown> } };
-    await sharpFn(Buffer.from(svg, "utf8")).png().toFile(imagePath);
+    await sharp(Buffer.from(svg, "utf8")).png().toFile(imagePath);
     rendered.push({ ...item, imagePath });
   }
 

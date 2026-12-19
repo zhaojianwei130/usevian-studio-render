@@ -59,3 +59,7 @@ next-env.d.ts
 
 # 任务线克隆
 .lanes/
+
+# 任务线的提示词与交回说明
+.lane-prompt.md
+HANDBACK.md

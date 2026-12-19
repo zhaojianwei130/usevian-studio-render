@@ -12,8 +12,8 @@
 import { unlink } from "fs/promises";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { probeMedia } from "@/lib/media-probe";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
+import { probeMedia } from "./media-probe.ts";
+import { ffmpegBin } from "./ffmpeg-path.ts";
 
 const execFileAsync = promisify(execFile);
 

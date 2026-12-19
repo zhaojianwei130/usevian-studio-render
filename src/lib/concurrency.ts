@@ -16,7 +16,7 @@ export async function mapWithConcurrency<T, R>(
   async function worker(): Promise<void> {
     while (next < items.length) {
       const idx = next++;
-      results[idx] = await fn(items[idx], idx);
+      results[idx] = await fn(items[idx]!, idx);
     }
   }
 

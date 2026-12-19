@@ -15,8 +15,8 @@
 
 import { dirname } from "path";
 import { mkdir } from "fs/promises";
-import { ffmpegBin, ffprobeBin } from "@/lib/ffmpeg-path";
-import { buildDrawtext, resolveChineseFontFile, unshellFilter } from "./composer";
+import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
+import { buildDrawtext, resolveChineseFontFile, unshellFilter } from "./composer.ts";
 
 export interface ContactSheetLayout {
   /** number of thumbnails in the strip */
@@ -62,7 +62,7 @@ export function parseSceneTimes(showinfoLog: string): number[] {
   const times: number[] = [];
   const re = /pts_time:\s*([0-9]+(?:\.[0-9]+)?)/g;
   for (const m of showinfoLog.matchAll(re)) {
-    const t = parseFloat(m[1]);
+    const t = parseFloat(m[1]!);
     if (Number.isFinite(t)) times.push(t);
   }
   return [...new Set(times)].sort((a, b) => a - b);
@@ -92,14 +92,14 @@ export function planFrameTimes(opts: { duration: number; frames: number; sceneTi
   const kept: number[] = [];
   for (const t of [...opts.sceneTimes].sort((a, b) => a - b)) {
     if (t < 0.2 || t > clampEnd) continue;
-    if (kept.length && t - kept[kept.length - 1] < minGap) continue;
+    if (kept.length && t - kept[kept.length - 1]! < minGap) continue;
     kept.push(t);
   }
   // more cuts than slots: thin to an evenly-indexed subset so coverage stays spread out
   const cutSlots = Math.max(0, frames - 1);
   const cuts =
     kept.length > cutSlots
-      ? Array.from({ length: cutSlots }, (_, i) => kept[Math.round((i * (kept.length - 1)) / Math.max(1, cutSlots - 1))])
+      ? Array.from({ length: cutSlots }, (_, i) => kept[Math.round((i * (kept.length - 1)) / Math.max(1, cutSlots - 1))]!)
       : kept;
 
   const entries: { t: number; cut: boolean }[] = [{ t: Math.min(0.15, duration / 2), cut: false }];
@@ -141,7 +141,7 @@ export function buildSmartSheetFilter(
   for (let i = 0; i < n; i++) {
     const label = buildDrawtext({
       fontFile: opts.fontFile,
-      text: `${plan.times[i].toFixed(1)}s`,
+      text: `${plan.times[i]!.toFixed(1)}s`,
       fontSize,
       fontColor: "white",
       box: { color: "black@0.55", borderW: 4 },
@@ -259,6 +259,7 @@ export async function generateContactSheet(opts: {
   sceneThreshold?: number;
   /** authoritative splice times (composer timeline sidecar) — merged with scene detection */
   knownCuts?: number[];
+  fontFile?: string;
 }): Promise<ContactSheetResult> {
   const { execFile } = await import("child_process");
   const { promisify } = await import("util");
@@ -276,7 +277,7 @@ export async function generateContactSheet(opts: {
         hasAudio,
         duration,
         allCuts: sceneTimes,
-        fontFile: resolveChineseFontFile(),
+        fontFile: opts.fontFile ?? resolveChineseFontFile(),
       });
       const args: string[] = ["-y"];
       for (const t of plan.times) args.push("-ss", t.toFixed(3), "-i", opts.videoPath);
@@ -321,7 +322,7 @@ export function buildProxyFilter(width: number, height: number, fontFile?: strin
  * Render a lightweight review proxy next to the contact sheet: short side ≤720, veryfast/CRF 27,
  * timecode burned in so human feedback can reference exact moments ("cut at 00:00:12.4 is jarring").
  */
-export async function generateReviewProxy(opts: { videoPath: string; outPath: string }): Promise<void> {
+export async function generateReviewProxy(opts: { videoPath: string; outPath: string; fontFile?: string }): Promise<void> {
   const { execFile } = await import("child_process");
   const { promisify } = await import("util");
   const run = promisify(execFile);
@@ -330,9 +331,9 @@ export async function generateReviewProxy(opts: { videoPath: string; outPath: st
   await run(ffmpegBin(), [
     "-y",
     "-i", opts.videoPath,
-    "-vf", buildProxyFilter(width, height, resolveChineseFontFile()),
+    "-vf", buildProxyFilter(width, height, opts.fontFile ?? resolveChineseFontFile()),
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "96k",
+    "-c:a", "aac", "-b:a", "96k", "-ar", "48000",
     "-movflags", "+faststart",
     opts.outPath,
   ]);

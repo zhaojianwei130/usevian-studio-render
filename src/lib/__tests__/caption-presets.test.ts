@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { CAPTION_PRESETS, CAPTION_PRESET_IDS, isCaptionPreset, captionPresetOverrides } from "../caption-presets";
-import { buildComposeCommand, type ComposeConfig } from "../video-composer/composer";
+import { CAPTION_PRESETS, CAPTION_PRESET_IDS, isCaptionPreset, captionPresetOverrides } from "../caption-presets.ts";
+import { buildComposeCommand, type ComposeConfig } from "../video-composer/composer.ts";
 
 describe("caption presets", () => {
   it("validates known ids and rejects everything else", () => {

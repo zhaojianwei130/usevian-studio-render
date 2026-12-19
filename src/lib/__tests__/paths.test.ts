@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { join } from "path";
-import { getDataDir, getMigrationsDir, getUploadsDir, getOutputDir, fileNameOf } from "@/lib/paths";
+import { getDataDir, getMigrationsDir, getUploadsDir, getOutputDir, fileNameOf } from "../paths.ts";
 
 const origData = process.env.APP_DATA_DIR;
 const origMig = process.env.APP_MIGRATIONS_DIR;

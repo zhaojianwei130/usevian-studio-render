@@ -8,7 +8,7 @@ import {
   expectedDimensions,
   type QcProbe,
   type QcSignals,
-} from "@/lib/video-composer/qc";
+} from "../video-composer/qc.ts";
 
 const goodProbe: QcProbe = { hasVideo: true, hasAudio: true, width: 1080, height: 1920, duration: 25 };
 const cleanSignals: QcSignals = { black: [], silence: [], freeze: [], loudness: -14.2, truePeak: -1.6 };
@@ -32,8 +32,8 @@ describe("qc parsers", () => {
     // silence running to EOF has no silence_end line — reported as an open segment
     const open = parseSilencedetect("[silencedetect @ 0x1] silence_start: 20.1");
     expect(open).toHaveLength(1);
-    expect(open[0].start).toBe(20.1);
-    expect(Number.isNaN(open[0].end)).toBe(true);
+    expect(open[0]!.start).toBe(20.1);
+    expect(Number.isNaN(open[0]!.end)).toBe(true);
   });
 
   it("parses freezedetect lavfi metadata lines", () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapWithConcurrency } from "@/lib/concurrency";
+import { mapWithConcurrency } from "../concurrency.ts";
 
 describe("mapWithConcurrency", () => {
   it("保序 + 同时运行不超过 limit（且确实并发）", async () => {

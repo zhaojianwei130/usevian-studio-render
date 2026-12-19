@@ -5,3 +5,10 @@ Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 See the LICENSE file for the full text. <https://www.gnu.org/licenses/agpl-3.0.txt>
 
 修改或再发布（含以网络服务形式提供）须公开源码、继续以 AGPL-3.0 发布，并保留本版权署名。
+
+Usevian Studio 的修改（2026-12-19）
+
+- 基于 xixihhhh 的 ClipForge v0.13.0（5f4634c）裁剪，移除 Next.js 应用、Electron、数据库、模型与平台接入、旧命令行、工作流、示例素材及无关测试。
+- 保留合成、成品处理、字幕和剪映草稿导出及相应测试，迁移到 Node 24、严格 TypeScript、NodeNext 和 Vitest 的 Node 环境。
+- 合成使用独立参数和临时滤镜脚本，调用方指定输出路径、字体及 AIGC 标识，成片音频固定为 48 kHz，底噪使用固定种子，贴片栅格化失败向上报错。
+- 增加本地合成命令行、六镜头基准、端到端与外部命令回归测试，重写容器构建和使用说明。

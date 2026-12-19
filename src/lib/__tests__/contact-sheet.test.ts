@@ -14,9 +14,9 @@ import {
   proxyScaleArg,
   buildProxyFilter,
   mergeCutTimes,
-} from "../video-composer/contact-sheet";
-import { segmentBoundaries } from "../video-composer/timeline";
-import { ffmpegBin } from "../ffmpeg-path";
+} from "../video-composer/contact-sheet.ts";
+import { segmentBoundaries } from "../video-composer/timeline.ts";
+import { ffmpegBin } from "../ffmpeg-path.ts";
 
 const run = promisify(execFile);
 

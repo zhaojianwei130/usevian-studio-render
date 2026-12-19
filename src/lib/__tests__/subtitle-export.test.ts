@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { shotsToCues, formatSrtTime, formatVttTime, buildSrt, buildVtt, shotsToSrt } from "@/lib/subtitle-export";
+import { shotsToCues, formatSrtTime, formatVttTime, buildSrt, buildVtt, shotsToSrt } from "../subtitle-export.ts";
 
 const shots = [
   { duration: 3, voiceover: "第一句" },
@@ -17,7 +17,7 @@ describe("shotsToCues", () => {
   });
   it("时长 0 但有文案 → 给最小可见时长", () => {
     const cues = shotsToCues([{ duration: 0, voiceover: "x" }]);
-    expect(cues[0].endMs - cues[0].startMs).toBeGreaterThanOrEqual(500);
+    expect(cues[0]!.endMs - cues[0]!.startMs).toBeGreaterThanOrEqual(500);
   });
   it("短分镜(<500ms)不重叠：cue 尊重真实时长、不撑大", () => {
     const cues = shotsToCues([
@@ -31,7 +31,7 @@ describe("shotsToCues", () => {
       [400, 600],
     ]);
     // assert no overlap between consecutive pairs
-    for (let i = 1; i < cues.length; i++) expect(cues[i - 1].endMs).toBeLessThanOrEqual(cues[i].startMs);
+    for (let i = 1; i < cues.length; i++) expect(cues[i - 1]!.endMs).toBeLessThanOrEqual(cues[i]!.startMs);
   });
   it("全空 → 空数组", () => {
     expect(shotsToCues([{ duration: 3, voiceover: "  " }])).toEqual([]);

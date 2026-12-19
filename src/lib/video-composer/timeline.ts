@@ -13,7 +13,7 @@
  *   the audio acrossfade only ever consumes silence — never the last words of speech.
  */
 
-import { chunkCaption, FADE_DURATION } from "./composer";
+import { chunkCaption, FADE_DURATION } from "./composer.ts";
 
 export interface SubtitleCue {
   text: string;
@@ -56,7 +56,7 @@ export interface KaraokeTimelineLine extends SubtitleCue {
 export function snapCuesToWords(cues: SubtitleCue[], wordEnds: number[]): void {
   if (cues.length < 2 || wordEnds.length === 0) return;
   for (let i = 0; i < cues.length - 1; i++) {
-    const boundary = cues[i].endTime;
+    const boundary = cues[i]!.endTime;
     let best: number | null = null;
     for (const t of wordEnds) {
       if (Math.abs(t - boundary) > 0.4) continue;
@@ -64,20 +64,20 @@ export function snapCuesToWords(cues: SubtitleCue[], wordEnds: number[]): void {
     }
     if (best === null) continue;
     // keep cards strictly ordered: the snapped boundary must stay inside both neighbours
-    if (best <= cues[i].startTime + 0.05 || best >= cues[i + 1].endTime - 0.05) continue;
-    cues[i].endTime = Number(best.toFixed(3));
-    cues[i + 1].startTime = Number(best.toFixed(3));
+    if (best <= cues[i]!.startTime + 0.05 || best >= cues[i + 1]!.endTime - 0.05) continue;
+    cues[i]!.endTime = Number(best.toFixed(3));
+    cues[i + 1]!.startTime = Number(best.toFixed(3));
   }
 }
 
 /** Clamp cues that spill past `boundary` (the shifted start of the next segment) and drop the zero-length leftovers */
 function clampCueTail(cues: SubtitleCue[], boundary: number): void {
-  for (let i = cues.length - 1; i >= 0 && cues[i].endTime > boundary; i--) {
-    cues[i].endTime = Math.max(cues[i].startTime, Number(boundary.toFixed(3)));
+  for (let i = cues.length - 1; i >= 0 && cues[i]!.endTime > boundary; i--) {
+    cues[i]!.endTime = Math.max(cues[i]!.startTime, Number(boundary.toFixed(3)));
   }
   // remove cues that collapsed to (near) zero length inside the overlap window
   for (let i = cues.length - 1; i >= 0; i--) {
-    if (cues[i].endTime - cues[i].startTime < 0.05) cues.splice(i, 1);
+    if (cues[i]!.endTime - cues[i]!.startTime < 0.05) cues.splice(i, 1);
   }
 }
 
@@ -123,7 +123,7 @@ export function buildSubtitleTimeline(segments: TimelineSegment[]): {
       // card flips land on real word edges instead of mid-word (proportional splits can't know)
       if (absWords.length > 0) snapCuesToWords(cards, absWords.map((w) => w.endSec));
       // hold the last card through the breathing gap instead of leaving a blank screen
-      if (cards.length > 0) cards[cards.length - 1].endTime = Number(end.toFixed(3));
+      if (cards.length > 0) cards[cards.length - 1]!.endTime = Number(end.toFixed(3));
       cues.push(...cards);
       karaokeLines.push({
         text: seg.voiceover,

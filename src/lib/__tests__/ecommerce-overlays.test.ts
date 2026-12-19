@@ -7,8 +7,8 @@ import {
   measureEcommerceOverlay,
   renderEcommerceOverlaySvg,
   type EcommerceOverlaySpec,
-} from "@/lib/ecommerce-overlays";
-import { buildOverlayFiltergraph as renderModuleBuildOverlayFiltergraph } from "@/lib/video-composer/ecommerce-overlay-render";
+} from "../ecommerce-overlays.ts";
+import { buildOverlayFiltergraph as renderModuleBuildOverlayFiltergraph } from "../video-composer/ecommerce-overlay-render.ts";
 
 describe("renderEcommerceOverlaySvg", () => {
   it("renders all 10 deterministic overlay card types as valid XML SVGs", () => {
@@ -96,22 +96,22 @@ describe("renderEcommerceOverlaySvg", () => {
       expect(svgA).toContain(`viewBox="0 0 ${width} ${height}"`);
     }
 
-    const priceSvg = renderEcommerceOverlaySvg(specs[0]);
+    const priceSvg = renderEcommerceOverlaySvg(specs[0]!);
     expect(priceSvg).toContain("-50%");
     expect(priceSvg).toContain("$49.9");
     expect(priceSvg).toContain("$99.9");
     expect(priceSvg).toContain('text-decoration="line-through"');
 
-    const bulletsSvg = renderEcommerceOverlaySvg(specs[1]);
+    const bulletsSvg = renderEcommerceOverlaySvg(specs[1]!);
     expect(bulletsSvg).toContain("4K 60fps HDR");
     expect(bulletsSvg).toContain("Pocket-Sized 140g");
     expect(bulletsSvg).not.toContain("4th bullet clipped");
 
-    const beforeAfterSvg = renderEcommerceOverlaySvg(specs[2]);
+    const beforeAfterSvg = renderEcommerceOverlaySvg(specs[2]!);
     expect(beforeAfterSvg).toContain("BEFORE");
     expect(beforeAfterSvg).toContain("AFTER 7 DAYS");
 
-    const countdownSvg = renderEcommerceOverlaySvg(specs[3]);
+    const countdownSvg = renderEcommerceOverlaySvg(specs[3]!);
     expect(countdownSvg).toContain("FLASH DEAL");
     expect(countdownSvg).toContain("00:09:59");
 
@@ -123,27 +123,27 @@ describe("renderEcommerceOverlaySvg", () => {
     expect(shopifyCta).toContain("#008060");
 
     // Verify all 5 new kinetic e-commerce presets
-    const slamSvg = renderEcommerceOverlaySvg(specs[5]);
+    const slamSvg = renderEcommerceOverlaySvg(specs[5]!);
     expect(slamSvg).toContain("¥999");
     expect(slamSvg).toContain("¥99");
     expect(slamSvg).toContain("直降90%");
 
-    const commentSvg = renderEcommerceOverlaySvg(specs[6]);
+    const commentSvg = renderEcommerceOverlaySvg(specs[6]!);
     expect(commentSvg).toContain("@skincare_mia");
     expect(commentSvg).toContain("Reply to @skincare_mia");
     expect(commentSvg).toContain("Does this actually stay matte");
 
-    const checklistSvg = renderEcommerceOverlaySvg(specs[7]);
+    const checklistSvg = renderEcommerceOverlaySvg(specs[7]!);
     expect(checklistSvg).toContain("3/3 CHECKED");
     expect(checklistSvg).toContain("Zero white cast");
     expect(checklistSvg).not.toContain("4th item ignored");
 
-    const receiptSvg = renderEcommerceOverlaySvg(specs[8]);
+    const receiptSvg = renderEcommerceOverlaySvg(specs[8]!);
     expect(receiptSvg).toContain("CREATOR VALUE RECEIPT");
     expect(receiptSvg).toContain("¥199");
     expect(receiptSvg).toContain("Flagship Retail");
 
-    const wipeSvg = renderEcommerceOverlaySvg(specs[9]);
+    const wipeSvg = renderEcommerceOverlaySvg(specs[9]!);
     expect(wipeSvg).toContain("RAW FOOTAGE");
     expect(wipeSvg).toContain("GRADED + CLEAN");
     expect(wipeSvg).toContain("1-TAP RESTORE");
@@ -219,7 +219,8 @@ describe("buildOverlayFiltergraph", () => {
     );
 
     expect(result.placements).toHaveLength(2);
-    const [pricePlacement, ctaPlacement] = result.placements;
+    const pricePlacement = result.placements[0]!;
+    const ctaPlacement = result.placements[1]!;
 
     expect(pricePlacement.clamped).toBe(true);
     expect(pricePlacement.x).toBeGreaterThanOrEqual(douyinSafe.left);

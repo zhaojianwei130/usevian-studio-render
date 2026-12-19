@@ -12,7 +12,7 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { stat } from "fs/promises";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
+import { ffmpegBin } from "../ffmpeg-path.ts";
 
 const execFileAsync = promisify(execFile);
 

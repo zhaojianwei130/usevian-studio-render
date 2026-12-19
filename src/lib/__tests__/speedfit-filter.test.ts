@@ -1,9 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { buildComposeInvocation, SPEEDFIT_MAX_RATIO, SPEEDFIT_MIN_RATIO, type ComposeConfig } from "@/lib/video-composer/composer";
-import { buildAssetRows, nextChainKeyframe } from "@/lib/assets-view";
-import { modelSupportsLastFrame } from "@/lib/video-composer/transitions";
-import { buildMotionPrompt } from "@/lib/motion-prompt";
-import type { Shot } from "@/lib/db/schema";
+import { buildComposeInvocation, SPEEDFIT_MAX_RATIO, SPEEDFIT_MIN_RATIO, type ComposeConfig } from "../video-composer/composer.ts";
+import { modelSupportsLastFrame } from "../video-composer/transitions.ts";
 
 /** Minimal compose config with a single video clip; overrides tweak the clip under test. */
 function cfg(clip: Partial<ComposeConfig["clips"][number]>): ComposeConfig {
@@ -62,58 +59,6 @@ describe("composer 变速压槽（保住链式尾帧）", () => {
 });
 
 describe("链式首尾帧辅助函数", () => {
-  const shot = (shotId: number, over: Partial<Shot> = {}): Shot =>
-    ({
-      shotId,
-      type: "demo",
-      duration: 4,
-      description: `镜头${shotId}`,
-      camera: "",
-      visualSource: "ai_generate",
-      transition: "ai_start_end",
-      voiceover: "",
-      ...over,
-    }) as Shot;
-
-  it("nextChainKeyframe：下一镜为已完成静态图 → 返回其图 URL", () => {
-    const rows = buildAssetRows(
-      [shot(1), shot(2)],
-      [
-        { shotId: 1, filePath: "/api/files/p/a1.png", status: "done" },
-        { shotId: 2, filePath: "/api/files/p/a2.png", status: "done" },
-      ],
-      []
-    );
-    expect(nextChainKeyframe(rows, 1)).toBe("/api/files/p/a2.png");
-  });
-
-  it("nextChainKeyframe：下一镜是无关键帧记录的视频/未完成/不存在 → undefined", () => {
-    const rows = buildAssetRows(
-      [shot(1), shot(2), shot(3)],
-      [
-        { shotId: 1, filePath: "/api/files/p/a1.png", status: "done" },
-        { shotId: 2, filePath: "/api/files/p/a2.mp4", status: "done" },
-      ],
-      []
-    );
-    expect(nextChainKeyframe(rows, 1)).toBeUndefined(); // next is a video without a recorded keyframe
-    expect(nextChainKeyframe(rows, 2)).toBeUndefined(); // next is pending
-    expect(nextChainKeyframe(rows, 3)).toBeUndefined(); // last shot
-  });
-
-  it("nextChainKeyframe：下一镜已是视频但落库过来源关键帧 → 用关键帧接力链式（重跑不掉链）", () => {
-    const rows = buildAssetRows(
-      [shot(1), shot(2)],
-      [
-        { shotId: 1, filePath: "/api/files/p/a1.png", status: "done" },
-        { shotId: 2, filePath: "/api/files/p/a2.mp4", status: "done", thumbnailPath: "/api/files/p/kf2.png" },
-      ],
-      []
-    );
-    expect(rows[1].keyframeUrl).toBe("/api/files/p/kf2.png");
-    expect(nextChainKeyframe(rows, 1)).toBe("/api/files/p/kf2.png");
-  });
-
   it("modelSupportsLastFrame：Seedance 2.0/2.5 家族与 ai_start_end 白名单支持，其他不支持", () => {
     expect(modelSupportsLastFrame("bytedance/seedance-2.0-fast/image-to-video")).toBe(true);
     expect(modelSupportsLastFrame("bytedance/seedance-2.0/image-to-video")).toBe(true);
@@ -130,13 +75,5 @@ describe("链式首尾帧辅助函数", () => {
     expect(modelSupportsLastFrame("minimax/hailuo-2.3/i2v-standard")).toBe(false);
     expect(modelSupportsLastFrame("kwaivgi/kling-v3.0-std/image-to-video")).toBe(false);
     expect(modelSupportsLastFrame("")).toBe(false);
-  });
-
-  it("chainToNext 提示词：加入首尾帧过渡引导（中英）", () => {
-    const zh = buildMotionPrompt({ shotType: "demo", description: "使用演示", chainToNext: true });
-    expect(zh).toContain("过渡到指定的尾帧画面");
-    const en = buildMotionPrompt({ shotType: "demo", description: "a hands-on demo", chainToNext: true });
-    expect(en).toContain("into the specified last frame");
-    expect(buildMotionPrompt({ shotType: "demo", description: "使用演示" })).not.toContain("尾帧");
   });
 });

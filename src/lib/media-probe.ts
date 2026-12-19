@@ -7,7 +7,7 @@
  */
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { ffprobeBin } from "@/lib/ffmpeg-path";
+import { ffprobeBin } from "./ffmpeg-path.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -21,6 +21,8 @@ export interface MediaProbe {
   frameRate: number;
   formatName?: string;
   videoCodec?: string;
+  audioCodec?: string;
+  sampleRate?: number;
 }
 
 export function parseFrameRate(value: unknown, fallback = 30): number {
@@ -31,26 +33,31 @@ export function parseFrameRate(value: unknown, fallback = 30): number {
 }
 
 /** Probe duration/dimensions/audio of a local media file via ffprobe (JSON output). */
-export async function probeMedia(filePath: string, options: { signal?: AbortSignal } = {}): Promise<MediaProbe> {
+export async function probeMedia(filePath: string, options: { signal?: AbortSignal; requireFrameRate?: boolean } = {}): Promise<MediaProbe> {
   const { stdout } = await execFileAsync(ffprobeBin(), [
     "-v", "error",
     "-show_entries", "format=duration,format_name",
-    "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+    "-show_entries", "stream=codec_type,codec_name,width,height,sample_rate,avg_frame_rate,r_frame_rate",
     "-of", "json",
     filePath,
   ], { maxBuffer: 4 * 1024 * 1024, timeout: 30_000, signal: options.signal });
 
   const parsed = JSON.parse(stdout) as {
     format?: { duration?: string; format_name?: string };
-    streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string }>;
+    streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; sample_rate?: string; avg_frame_rate?: string; r_frame_rate?: string }>;
   };
+  const audio = parsed.streams?.find((s) => s.codec_type === "audio");
   const video = parsed.streams?.find((s) => s.codec_type === "video");
+  const frameRate = parseFrameRate(video?.avg_frame_rate, parseFrameRate(video?.r_frame_rate, 0));
+  if (!frameRate && options.requireFrameRate) throw new Error("ffprobe 未返回有效帧率");
   return {
     duration: Number(parsed.format?.duration ?? 0) || 0,
     width: video?.width ?? 0,
     height: video?.height ?? 0,
-    hasAudio: !!parsed.streams?.some((s) => s.codec_type === "audio"),
-    frameRate: parseFrameRate(video?.avg_frame_rate || video?.r_frame_rate),
+    hasAudio: !!audio,
+    audioCodec: audio?.codec_name,
+    sampleRate: Number(audio?.sample_rate) || undefined,
+    frameRate: frameRate || 30,
     formatName: parsed.format?.format_name,
     videoCodec: video?.codec_name,
   };

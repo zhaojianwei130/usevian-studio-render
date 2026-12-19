@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { toAssTime, assEscapeText, splitKaraokeUnits, buildKaraokeAss } from "@/lib/video-composer/karaoke";
+import { toAssTime, assEscapeText, splitKaraokeUnits, buildKaraokeAss } from "../video-composer/karaoke.ts";
 
 describe("toAssTime", () => {
   it("秒 → H:MM:SS.cc", () => {
@@ -121,7 +121,7 @@ describe("buildKaraokeLineTextFromWords（真实词时间驱动 \\k）", () => {
   const cfg = { baseFs: 46, primaryC: "&H00F0FF&", accentC: "&H0050FF&", emphasize: true, emphScale: 1.35 };
 
   it("按词时间出 \\k：逗号停顿并入前词、前导静音出空 \\k 块", async () => {
-    const { buildKaraokeLineTextFromWords } = await import("@/lib/video-composer/karaoke");
+    const { buildKaraokeLineTextFromWords } = await import("../video-composer/karaoke.ts");
     // 「早上 好」两词，0.5s 前导静音，词间 0.4s 停顿
     const line = {
       text: "早上好",
@@ -143,7 +143,7 @@ describe("buildKaraokeLineTextFromWords（真实词时间驱动 \\k）", () => {
   });
 
   it("词文本与行文本失配超容忍度 → 返回空串（回退估算，不弄脏字幕）", async () => {
-    const { buildKaraokeLineTextFromWords } = await import("@/lib/video-composer/karaoke");
+    const { buildKaraokeLineTextFromWords } = await import("../video-composer/karaoke.ts");
     const line = {
       text: "这是一句完全不同的很长很长的台词内容",
       startTime: 0,
@@ -154,14 +154,14 @@ describe("buildKaraokeLineTextFromWords（真实词时间驱动 \\k）", () => {
   });
 
   it("无 words → 返回空串", async () => {
-    const { buildKaraokeLineTextFromWords } = await import("@/lib/video-composer/karaoke");
+    const { buildKaraokeLineTextFromWords } = await import("../video-composer/karaoke.ts");
     expect(buildKaraokeLineTextFromWords({ text: "你好", startTime: 0, endTime: 2 }, cfg)).toBe("");
   });
 });
 
 describe("buildKaraokeAss speechEndTime（估算路径只铺语音窗，不再爬过呼吸间隙）", () => {
   it("有 speechEndTime 时 \\k 总时长≈语音窗而非展示窗", async () => {
-    const { buildKaraokeAss } = await import("@/lib/video-composer/karaoke");
+    const { buildKaraokeAss } = await import("../video-composer/karaoke.ts");
     // 展示窗 4s，语音只有 2s
     const ass = buildKaraokeAss([{ text: "你好世界", startTime: 0, endTime: 4, speechEndTime: 2 }]);
     const ks = [...ass.matchAll(/\\k(\d+)/g)].map((m) => Number(m[1]));

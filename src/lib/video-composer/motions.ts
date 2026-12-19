@@ -1,6 +1,6 @@
 // product image camera motion effects — based on the FFmpeg zoompan filter
 // used for product showcase shots; keeps AI away from product images by substituting motion templates
-import { interpolate } from "./easing";
+import { interpolate } from "./easing.ts";
 
 export interface MotionConfig {
   name: string;

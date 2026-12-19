@@ -6,8 +6,8 @@
 
 import { dirname } from "path";
 import { mkdir } from "fs/promises";
-import { ffmpegBin, ffprobeBin } from "@/lib/ffmpeg-path";
-import { buildDrawtext, wrapCaption, resolveChineseFontFile, unshellFilter } from "./composer";
+import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
+import { buildDrawtext, wrapCaption, resolveChineseFontFile, unshellFilter } from "./composer.ts";
 
 export interface CoverVfOpts {
   title: string;
@@ -91,6 +91,7 @@ export async function generateCover(opts: {
   title: string;
   outPath: string;
   frameAtSec?: number;
+  fontFile?: string;
   position?: CoverVfOpts["position"];
 }): Promise<void> {
   const { execFile } = await import("child_process");
@@ -98,7 +99,7 @@ export async function generateCover(opts: {
   const run = promisify(execFile);
   const width = await probeWidth(opts.videoPath);
   const t = Math.max(0, opts.frameAtSec ?? 1);
-  const vf = buildCoverVf({ title: opts.title, width, fontFile: resolveChineseFontFile(), position: opts.position });
+  const vf = buildCoverVf({ title: opts.title, width, fontFile: opts.fontFile ?? resolveChineseFontFile(), position: opts.position });
   await mkdir(dirname(opts.outPath), { recursive: true });
   // -ss before -i seeks fast; -frames:v 1 grabs a single frame; -vf applies the title overlay
   await run(ffmpegBin(), ["-y", "-ss", String(t), "-i", opts.videoPath, "-frames:v", "1", "-vf", vf, opts.outPath]);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildEndCardFilter } from "@/lib/video-composer/end-card";
+import { buildEndCardFilter } from "../video-composer/end-card.ts";
 
 describe("buildEndCardFilter（片尾扫码购买 QR 叠加）", () => {
   it("无 CTA：缩放 QR + 居中叠加，尾段时间窗，输出 [vout]", () => {

@@ -8,8 +8,8 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { join } from "path";
 import { tmpdir } from "os";
-import { validateMediaFile, validateOrDelete } from "@/lib/media-validate";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
+import { validateMediaFile, validateOrDelete } from "../media-validate.ts";
+import { ffmpegBin } from "../ffmpeg-path.ts";
 
 const execFileAsync = promisify(execFile);
 let dir: string;
