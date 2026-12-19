@@ -56,3 +56,6 @@ next-env.d.ts
 /task_plan.md
 /findings.md
 /progress.md
+
+# 任务线克隆
+.lanes/
