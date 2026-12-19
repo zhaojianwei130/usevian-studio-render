@@ -1,5 +1,36 @@
-<!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
+# usevian-studio-render：给编码代理的规则
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
-<!-- END:nextjs-agent-rules -->
+这个仓库是 Usevian Studio 的渲染服务，派生自 ClipForge（<https://github.com/xixihhhh/clipforge>，提交 `5f4634c`），按 **AGPL-3.0-only** 公开。它只做确定性的事：收一份合成清单和带签名的素材地址，产出成片、封面、字幕文件、剪映草稿，然后回调。
+
+## 硬约束
+
+1. **不读闭源仓库。** 不要打开、搜索或参考 `../二、短视频内容生产`（Usevian Studio 闭源仓库）和 Usevian 主仓库的任何文件。两边只共享两样，由总负责人同步到本仓库的 `schema/` 与 `spec/`（MIT）：合成清单的 JSON Schema；时间轴与文字层规范及其测试向量。需要的信息只从这两处、任务说明和本文件来。
+2. **保留原作者的署名与许可。** 不删改 `LICENSE`；`NOTICE` 只追加，不删原作者的署名。改动原作者文件时保留文件里已有的版权声明。新文件也按 AGPL-3.0-only 发布。字体 `public/fonts/subtitle.otf`（Noto Sans CJK SC 子集，OFL 1.1）连同 `OFL.txt` 保留。
+3. **不调用模型，不访问外部服务。** 不配音、不对口型、不排版文字、不做合规判断、不计费。网络只用于：下载本次作业的签名地址、上传到本次作业的签名地址、回调本次作业的回调地址。测试里一律用本地文件或本地起的假服务器。
+4. **只处理本次作业工作目录里的文件。** 外部命令一律 `execFile`（参数数组），不用 `exec` 或拼接的命令字符串；不接受任意网址，只接受作业消息里给的地址。
+5. **只改任务说明里列为「你负责的路径」的文件。** 其他路径只读。需要改别处时停下来，在交回说明里写清楚要改什么、为什么。`schema/`、`spec/`、`package.json` 的依赖、`pnpm-lock.yaml` 由总负责人维护。
+6. **不加新的第三方依赖。** 运行环境没有网络。确实需要时在交回说明里提出。不引入与 AGPL-3.0 不兼容的依赖。
+7. **不部署、不推送。不要为了让测试通过而改断言或删用例。**
+
+## 工程约定
+
+- Node 24、pnpm 10、TypeScript 严格模式、Vitest。服务用 Node 内置的 `http` 模块，不引框架。
+- 代码注释、测试名、提交信息用简体中文，写清楚「为什么」。
+- 所有时间是整数毫秒；时间轴的计算按 `spec/` 里的规范实现，用规范附带的测试向量验证。
+- 输出文件名由作业消息给定，不用时间戳生成。
+- 测试素材用 ffmpeg 的 `lavfi`（`testsrc2`、`sine`、`anullsrc`）现场生成，不提交大的二进制素材，不用来源不明的示例素材。
+- 提交：一步一个提交。不用 `--no-verify`，不用 `git stash`，不改历史。
+
+## 验收命令
+
+`pnpm typecheck`、`pnpm test`、`pnpm build`（有 build 脚本时）。命令因为沙箱失败时，不要绕过，原样记录在交回说明里。
+
+## 交回说明
+
+任务结束时把交回说明写到任务线克隆根目录的 `HANDBACK.md`（不提交），并在最后一条消息里给出同样的内容：
+
+1. 做完了什么，对应哪些提交。
+2. 没做完或没法做的，逐条写原因。
+3. 验收命令的实际输出（最后几十行），失败的照实写。
+4. 需要总负责人决定或需要改动你负责范围以外文件的事项。
+5. 你发现的规范、Schema 或任务说明的问题。

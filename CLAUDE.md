@@ -1,1 +1,1 @@
-@AGENTS.md
+见 AGENTS.md。
