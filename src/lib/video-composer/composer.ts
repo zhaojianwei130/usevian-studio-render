@@ -1,15 +1,14 @@
-import { join, dirname } from "path";
-import { getDataDir } from "@/lib/paths";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
-import { mkdir, writeFile, rm } from "fs/promises";
-import { existsSync } from "fs";
-import { TRANSITIONS, type TransitionMode } from "./transitions";
-import { MOTIONS, DEFAULT_MOTION } from "./motions";
-import { safeEncodeParams } from "@/lib/compose-presets";
-import { createLimiter, type Limiter } from "@/lib/concurrency";
-import { buildAigcMetadataArgs, buildAigcMetadataArgv } from "@/lib/compliance-metadata";
-import { CAPTION_SAFE_BOTTOM_RATIO, CAPTION_SAFE_BOTTOM_RATIO_NOCARD } from "./safe-zone";
-import { VOICE_GROUND_CHAIN, roomToneSource } from "./voice-ground";
+import { join, dirname, isAbsolute } from "path";
+import { fileURLToPath } from "node:url";
+import { ffmpegBin } from "../ffmpeg-path.ts";
+import { mkdir, mkdtemp, writeFile, rm } from "fs/promises";
+import { TRANSITIONS, type TransitionMode } from "./transitions.ts";
+import { MOTIONS, DEFAULT_MOTION } from "./motions.ts";
+import { safeEncodeParams } from "../compose-presets.ts";
+import { createLimiter, type Limiter } from "../concurrency.ts";
+import { buildAigcMetadataArgs, buildAigcMetadataArgv } from "../compliance-metadata.ts";
+import { CAPTION_SAFE_BOTTOM_RATIO, CAPTION_SAFE_BOTTOM_RATIO_NOCARD } from "./safe-zone.ts";
+import { VOICE_GROUND_CHAIN, roomToneSource } from "./voice-ground.ts";
 import {
   buildOverlayFiltergraph,
   type EcommerceOverlaySpec,
@@ -18,29 +17,11 @@ import {
   type OverlayAnimationType,
   type OverlayDepthLayer,
   type OverlayFilterItem,
-} from "@/lib/ecommerce-overlays";
+} from "../ecommerce-overlays.ts";
 
-/**
- * Detect an available Chinese font file path.
- * Without an explicit fontfile, drawtext falls back to a default font that lacks CJK glyphs,
- * causing Chinese subtitles to render as boxes/blanks.
- * Prefers the project's bundled font (deployment-stable), then falls back to common macOS/Linux fonts.
- */
-export function resolveChineseFontFile(): string | undefined {
-  const candidates = [
-    // bundled project font (recommended: place a CJK ttf in public/fonts for consistent deployment)
-    join(process.cwd(), "public", "fonts", "subtitle.ttf"),
-    join(process.cwd(), "public", "fonts", "subtitle.otf"),
-    // common macOS Chinese fonts
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/STHeiti Medium.ttc",
-    "/Library/Fonts/Arial Unicode.ttf",
-    // common Linux Chinese fonts (server deployment)
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-  ];
-  return candidates.find((p) => existsSync(p));
+// 源码和编译产物的层级一致，切换工作目录不影响默认字体。
+export function resolveChineseFontFile(): string {
+  return fileURLToPath(new URL("../../../public/fonts/subtitle.otf", import.meta.url));
 }
 
 /**
@@ -104,8 +85,8 @@ export function buildDrawtext(o: DrawtextOpts): string {
 }
 
 /** Infer the ASS Fontname from the detected Chinese font file path (libass resolves by name cross-platform; macOS CoreText usually serves as a fallback) */
-export function resolveChineseFontFamily(): string {
-  const p = (resolveChineseFontFile() || "").toLowerCase();
+export function resolveChineseFontFamily(fontFile = resolveChineseFontFile()): string {
+  const p = fontFile.toLowerCase();
   // the bundled CJK subtitle font (public/fonts/subtitle.*) is Noto Sans CJK SC —
   // karaoke uses libass font matching by Fontname, so we must return this internal family name
   // to use the bundled font (otherwise libass looks for system PingFang and Korean glyphs become boxes)
@@ -194,8 +175,8 @@ function splitPhrases(clean: string): string[] {
   let cur = "";
   for (let i = 0; i < chars.length; i++) {
     cur += chars[i];
-    const punct = isPhrasePunct(chars[i], chars[i + 1], chars[i - 1]);
-    const nextPunct = chars[i + 1] !== undefined && isPhrasePunct(chars[i + 1], chars[i + 2], chars[i]);
+    const punct = isPhrasePunct(chars[i]!, chars[i + 1], chars[i - 1]);
+    const nextPunct = chars[i + 1] !== undefined && isPhrasePunct(chars[i + 1]!, chars[i + 2], chars[i]);
     // cut after the last punctuation of a consecutive run
     if (punct && !nextPunct) {
       const t = cur.trim();
@@ -240,7 +221,7 @@ function allocateCardTimes(
   let acc = startTime;
   return cards.map((c, i) => {
     const s = acc;
-    acc = i === cards.length - 1 ? endTime : acc + (weights[i] / sum) * total;
+    acc = i === cards.length - 1 ? endTime : acc + (weights[i]! / sum) * total;
     return { text: c, startTime: Number(s.toFixed(3)), endTime: Number(acc.toFixed(3)) };
   });
 }
@@ -278,16 +259,16 @@ export function chunkCaption(
     const cards = phrases.slice();
     // merge tiny fragments (e.g. a lone "哇！") with the shorter neighbour
     for (let i = 0; i < cards.length && cards.length > 1; ) {
-      if (cardWeight(cards[i]) >= 3) {
+      if (cardWeight(cards[i]!) >= 3) {
         i++;
         continue;
       }
-      const mergeLeft = i > 0 && (i === cards.length - 1 || cardWeight(cards[i - 1]) <= cardWeight(cards[i + 1]));
+      const mergeLeft = i > 0 && (i === cards.length - 1 || cardWeight(cards[i - 1]!) <= cardWeight(cards[i + 1]!));
       if (mergeLeft) {
-        cards.splice(i - 1, 2, cards[i - 1] + cards[i]);
+        cards.splice(i - 1, 2, cards[i - 1]! + cards[i]!);
         i = Math.max(i - 1, 0);
       } else {
-        cards.splice(i, 2, cards[i] + cards[i + 1]);
+        cards.splice(i, 2, cards[i]! + cards[i + 1]!);
       }
     }
     // enforce the card-count budget by merging the lightest adjacent pair
@@ -295,13 +276,13 @@ export function chunkCaption(
       let best = 0;
       let bestW = Infinity;
       for (let i = 0; i + 1 < cards.length; i++) {
-        const w = cardWeight(cards[i]) + cardWeight(cards[i + 1]);
+        const w = cardWeight(cards[i]!) + cardWeight(cards[i + 1]!);
         if (w < bestW) {
           bestW = w;
           best = i;
         }
       }
-      cards.splice(best, 2, cards[best] + cards[best + 1]);
+      cards.splice(best, 2, cards[best]! + cards[best + 1]!);
     }
     return allocateCardTimes(cards, startTime, endTime);
   }
@@ -329,6 +310,10 @@ function escapeShellPath(filePath: string): string {
 // video composition configuration
 export interface ComposeConfig {
   projectId: string;
+  /** 仅显式提供服务方时写入元数据，画面角标由 overlays 独立控制。 */
+  aigc?: false | { serviceProvider: string };
+  /** 供未配置字幕的贴片和商品卡使用，字幕可单独覆盖。 */
+  fontFile?: string;
   clips: ClipInput[];
   output: {
     resolution: "720p" | "1080p";
@@ -356,7 +341,7 @@ export interface ComposeConfig {
   subtitle?: {
     texts: { text: string; startTime: number; endTime: number }[];
     fontFamily?: string;
-    /** absolute path to a Chinese font file (if omitted, the system Chinese font is auto-detected) */
+    /** 字幕字体的绝对路径，默认使用本包字体。 */
     fontFile?: string;
     fontSize?: number;
     /** font size as a ratio of frame width (used when fontSize is absent; default 0.05) */
@@ -427,7 +412,7 @@ export interface ClipInput {
 }
 
 // resolution mapping
-const RESOLUTIONS: Record<string, Record<string, { width: number; height: number }>> = {
+const RESOLUTIONS = {
   "9:16": { "720p": { width: 720, height: 1280 }, "1080p": { width: 1080, height: 1920 } },
   "16:9": { "720p": { width: 1280, height: 720 }, "1080p": { width: 1920, height: 1080 } },
   "1:1": { "720p": { width: 720, height: 720 }, "1080p": { width: 1080, height: 1080 } },
@@ -459,7 +444,7 @@ interface InputSpec {
 
 /** ffmpeg argv tokens for one input — raw path, no shell quoting (shell-free execFile path). */
 function inputToArgv(spec: InputSpec): string[] {
-  const a: string[] = [];
+  const a = ["-protocol_whitelist", "file"];
   if (spec.loop) {
     a.push("-loop", "1");
     if (spec.t != null) a.push("-t", String(spec.t));
@@ -487,14 +472,12 @@ interface ComposeGraph {
 // Assemble the ffmpeg composition graph (inputs / filtergraph / stream labels / duration) once;
 // buildComposeCommand renders it as a shell string (tests/debug) and buildComposeInvocation renders it
 // as shell-free argv + a -filter_complex_script payload (actual execution).
-function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
+function assembleComposeGraph(config: ComposeConfig, outputPath: string): ComposeGraph {
   // empty clips would cause the subsequent -map "[v0]" to reference a stream that was never created, producing a cryptic ffmpeg error; fail early with a readable message instead
   if (!config.clips || config.clips.length === 0) {
     throw new Error("没有可合成的片段（clips 为空）——请先为分镜配好画面素材再合成");
   }
   const { width, height } = RESOLUTIONS[config.output.aspectRatio][config.output.resolution];
-  const outputDir = join(getDataDir(), "output", config.projectId);
-  const outputPath = join(outputDir, `final_${Date.now()}.mp4`);
 
   const inputs: InputSpec[] = [];
   const filterParts: string[] = [];
@@ -509,7 +492,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
     if (clip.type === "image") {
       // product image + motion effect. falls back to default motion when the motion key is invalid; never skips the clip
       // (otherwise the inputs/filter count would mismatch the [v${i}] references in the concat below, crashing ffmpeg)
-      const motion = (clip.motion && MOTIONS[clip.motion]) || MOTIONS[DEFAULT_MOTION];
+      const motion = (clip.motion && MOTIONS[clip.motion]) || MOTIONS[DEFAULT_MOTION]!;
       // .gif goes through ffmpeg's gif demuxer, which rejects the image2-only `-loop` option
       // (a hard error since ffmpeg 8; free stock libraries do return GIFs). The flags are
       // redundant anyway: the filter chain trims to frame 1 and zoompan+tpad generate the full
@@ -599,9 +582,9 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
   let currentVideoStream = "v0";
   let accumulated = config.clips[0]?.duration ?? 0; // duration of v0
   for (let i = 1; i < config.clips.length; i++) {
-    const transitionMode = config.clips[i].transition as TransitionMode;
+    const transitionMode = config.clips[i]!.transition as TransitionMode;
     const nextStream = `xfade${i}`;
-    const clipDuration = config.clips[i].duration;
+    const clipDuration = config.clips[i]!.duration;
 
     if (transitionMode === "ffmpeg_fade") {
       const fadeDuration = FADE_DURATION;
@@ -631,7 +614,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
     let curA = "a0";
     for (let i = 1; i < config.clips.length; i++) {
       const next = `acs${i}`;
-      if ((config.clips[i].transition as TransitionMode) === "ffmpeg_fade") {
+      if ((config.clips[i]!.transition as TransitionMode) === "ffmpeg_fade") {
         filterParts.push(`[${curA}][a${i}]acrossfade=d=${FADE_DURATION}[${next}]`);
       } else {
         filterParts.push(`[${curA}][a${i}]concat=n=2:v=0:a=1[${next}]`);
@@ -685,7 +668,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
   // subtitles: ① karaoke per-character (libass burn-in from ASS, opt-in); ② otherwise per-sentence drawtext
   if (config.subtitle?.karaokeAssPath) {
     const subtitleStream = `sub_out`;
-    const fontFile = config.subtitle.fontFile ?? resolveChineseFontFile();
+    const fontFile = config.subtitle.fontFile ?? config.fontFile ?? resolveChineseFontFile();
     // fontsdir points to the directory containing the Chinese font so that libass can locate it on Linux (no CoreText)
     const fontsdirArg = fontFile ? `:fontsdir=${escapeSubtitlesPath(dirname(fontFile))}` : "";
     filterParts.push(`[${currentVideoStream}]subtitles=${escapeSubtitlesPath(config.subtitle.karaokeAssPath)}${fontsdirArg}[${subtitleStream}]`);
@@ -711,7 +694,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
     const yPos = config.subtitle.position === "top" ? "h*0.08" : config.subtitle.position === "center" ? "(h-text_h)/2" : `h*${bottomY}-text_h`;
     const lineSpacing = Math.round(fontSize * 0.28);
     // Chinese subtitles must have an explicit font file; otherwise they render as boxes
-    const fontFile = config.subtitle.fontFile ?? resolveChineseFontFile();
+    const fontFile = config.subtitle.fontFile ?? config.fontFile ?? resolveChineseFontFile();
 
     const drawTexts = config.subtitle.texts
       .map((t) => {
@@ -739,7 +722,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
 
   // text overlays: price / selling-point / title tags (placed in the upper frame area, prominent e-commerce style)
   if (config.overlays?.length) {
-    const ovFont = config.subtitle?.fontFile ?? resolveChineseFontFile();
+    const ovFont = config.subtitle?.fontFile ?? config.fontFile ?? resolveChineseFontFile();
     // per-style parameters: font size, text colour, background box colour, vertical position (upper frame)
     const styleOf = (style: "title" | "highlight" | "price" | "badge") => {
       if (style === "price")
@@ -807,7 +790,7 @@ function assembleComposeGraph(config: ComposeConfig): ComposeGraph {
     const start = 0.4;
     const end = Math.min(5, accumulated);
     const en = `enable='between(t,${start},${end})'`;
-    const cardFont = config.subtitle?.fontFile ?? resolveChineseFontFile();
+    const cardFont = config.subtitle?.fontFile ?? config.fontFile ?? resolveChineseFontFile();
     // 1) unified card background: semi-transparent dark fill wrapping thumbnail and text into a single card
     filterParts.push(`[${currentVideoStream}]drawbox=x=${mx - pad}:y=${cardY - pad}:w=${cardW + 2 * pad}:h=${thumb + 2 * pad}:color=black@0.5:t=fill:${en}[pcard_bg]`);
     currentVideoStream = "pcard_bg";
@@ -912,8 +895,8 @@ export function unshellFilter(filter: string): string {
  * (see buildComposeInvocation), which is what fixes the Windows failure. Paths are shell-quoted and the
  * filtergraph stays in pre-shell form here (a real shell would halve its backslashes).
  */
-export function buildComposeCommand(config: ComposeConfig): string {
-  const g = assembleComposeGraph(config);
+export function buildComposeCommand(config: ComposeConfig, outputPath = "output.mp4"): string {
+  const g = assembleComposeGraph(config, outputPath);
   const inputStr = g.inputs.map(inputToShell).join(" ");
 
   let cmd = `"${ffmpegBin()}" -y ${inputStr} -filter_complex "${g.filterComplex}" -map "[${g.videoStream}]"`;
@@ -930,9 +913,9 @@ export function buildComposeCommand(config: ComposeConfig): string {
   // AIGC implicit labelling (GB 45438-2025): writes "AI-generated label + service provider + content ID" into file metadata,
   // complementing the on-frame explicit label. pure -metadata flags; does not affect filter_complex.
   // content ID is derived from projectId (deterministic, assertable via ffprobe).
-  const aigcArgs = buildAigcMetadataArgs({ contentId: config.projectId });
+  const aigcArgs = config.aigc ? buildAigcMetadataArgs({ contentId: config.projectId, serviceProvider: config.aigc.serviceProvider }) : "";
   // explicitly cap output duration to the real video timeline (accumulated): after xfade overlaps the video is shorter than the naive sum; prevents trailing audio playing over a frozen last frame
-  cmd += ` -c:a aac -b:a 256k -movflags +faststart ${aigcArgs} -t ${g.accumulated.toFixed(3)} "${escapeShellPath(g.outputPath)}"`;
+  cmd += ` -c:a aac -b:a 256k -ar 48000 -map_metadata -1 -movflags +faststart ${aigcArgs} -t ${g.accumulated.toFixed(3)} "${escapeShellPath(g.outputPath)}"`;
 
   return cmd;
 }
@@ -955,8 +938,8 @@ export interface ComposeInvocation {
  * mangling of Windows paths — all of which made every compose fail on Windows (issue #13) while working on
  * macOS/Linux.
  */
-export function buildComposeInvocation(config: ComposeConfig): ComposeInvocation {
-  const g = assembleComposeGraph(config);
+export function buildComposeInvocation(config: ComposeConfig, outputPath = "output.mp4"): ComposeInvocation {
+  const g = assembleComposeGraph(config, outputPath);
   const enc = safeEncodeParams(config.output.videoPreset, config.output.crf);
   const inputArgs = ["-y", ...g.inputs.flatMap(inputToArgv)];
   const outputArgs = [
@@ -964,8 +947,8 @@ export function buildComposeInvocation(config: ComposeConfig): ComposeInvocation
     ...(g.audioStream ? ["-map", `[${g.audioStream}]`] : []),
     "-c:v", "libx264", "-preset", enc.videoPreset, "-crf", String(enc.crf),
     "-profile:v", "high", "-level:v", "4.2", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart",
-    ...buildAigcMetadataArgv({ contentId: config.projectId }),
+    "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-map_metadata", "-1", "-movflags", "+faststart",
+    ...(config.aigc ? buildAigcMetadataArgv({ contentId: config.projectId, serviceProvider: config.aigc.serviceProvider }) : []),
     "-t", g.accumulated.toFixed(3),
     g.outputPath,
   ];
@@ -1001,21 +984,30 @@ export function composeErrorMessage(e: { killed?: boolean; signal?: string; stde
   return null;
 }
 
-// run the composition
-export async function composeVideo(config: ComposeConfig): Promise<string> {
-  const outputDir = join(getDataDir(), "output", config.projectId);
+// 只接收作业已准备好的本地路径，不让 FFmpeg 把地址当成网络输入。
+function checkPaths(config: ComposeConfig, outputPath: string) {
+  const paths = [
+    outputPath, config.output.bgmPath, config.foregroundMattePath, config.fontFile,
+    config.subtitle?.fontFile, config.subtitle?.karaokeAssPath, config.productCard?.imagePath,
+    ...config.clips.flatMap(clip => [clip.filePath, clip.audioPath]),
+    ...(config.ecommerceOverlays ?? []).map(item => item.imagePath),
+  ];
+  for (const path of paths) {
+    if (path !== undefined && (typeof path !== "string" || !isAbsolute(path) || /^[\\/]{2}/.test(path))) {
+      throw new Error("合成输入、字体和输出必须使用本地绝对路径");
+    }
+  }
+}
+
+export async function composeVideo(config: ComposeConfig, outputPath: string): Promise<string> {
+  if (!outputPath) throw new Error("缺少成片输出路径");
+  checkPaths(config, outputPath);
+  const inv = buildComposeInvocation(config, outputPath);
+  const outputDir = dirname(outputPath);
   await mkdir(outputDir, { recursive: true });
-
-  const inv = buildComposeInvocation(config);
-
-  // Write the (large, newline-laden) filtergraph to a script file and pass it via -filter_complex_script.
-  // Combined with execFile (no shell) this is the crux of the Windows fix (issue #13): a real 6-shot compose
-  // command is ~12k chars with ~23 embedded newlines, and running it through cmd.exe (as child_process.exec
-  // does on Windows) blew past its 8191-char command-line cap and choked on the newlines, so every final
-  // compose failed on Windows while working on macOS/Linux. execFile bypasses the shell entirely (no length
-  // cap, no quoting/backslash issues) and the script file keeps the argv small regardless of project size.
-  const filterFile = join(outputDir, `filter_${Date.now()}.txt`);
-  await writeFile(filterFile, inv.filterComplex, "utf8");
+  // 同目录并发作业各自独占滤镜脚本，即使同一毫秒开始也不会互相覆盖。
+  const scratch = await mkdtemp(join(outputDir, ".compose-"));
+  const filterFile = join(scratch, "filter.txt");
   const args = [...inv.inputArgs, "-filter_complex_script", filterFile, ...inv.outputArgs];
 
   const { execFile } = await import("child_process");
@@ -1023,6 +1015,7 @@ export async function composeVideo(config: ComposeConfig): Promise<string> {
   const execFileAsync = promisify(execFile);
 
   try {
+    await writeFile(filterFile, inv.filterComplex, "utf8");
     // Only the expensive ffmpeg run goes through the gate (cheap setup above runs unguarded);
     // execFile's timeout starts inside the limited fn, so time spent queueing never counts against it.
     // apply timeout (sends SIGTERM if exceeded); disk-full / timeout errors are mapped to readable messages
@@ -1035,7 +1028,7 @@ export async function composeVideo(config: ComposeConfig): Promise<string> {
     throw e;
   } finally {
     // Best-effort cleanup of the transient filtergraph script (kept out of the finished-video listing).
-    await rm(filterFile, { force: true }).catch(() => {});
+    await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 
   return inv.outputPath;

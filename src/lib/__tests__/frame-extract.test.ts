@@ -4,8 +4,8 @@ import { promisify } from "util";
 import { stat, mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { ffmpegBin } from "../ffmpeg-path";
-import { extractFirstFrame, extractFrameAtTime, extractLastFrame, THUMB_SUFFIX, LAST_FRAME_SUFFIX } from "../video-composer/frame-extract";
+import { ffmpegBin } from "../ffmpeg-path.ts";
+import { extractFirstFrame, extractFrameAtTime, extractLastFrame, THUMB_SUFFIX, LAST_FRAME_SUFFIX } from "../video-composer/frame-extract.ts";
 
 const execFileAsync = promisify(execFile);
 

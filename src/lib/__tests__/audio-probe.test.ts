@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isAudibleFromVolumedetect } from "@/lib/video-composer/audio-probe";
+import { isAudibleFromVolumedetect } from "../video-composer/audio-probe.ts";
 
 describe("isAudibleFromVolumedetect", () => {
   const wrap = (line: string) =>

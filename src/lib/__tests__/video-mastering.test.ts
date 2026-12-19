@@ -4,8 +4,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { promisify } from "util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
-import { validateMediaFile } from "@/lib/media-validate";
+import { ffmpegBin } from "../ffmpeg-path.ts";
+import { validateMediaFile } from "../media-validate.ts";
 import {
   analyzeMastering,
   buildBoundarySignalFilter,
@@ -14,7 +14,7 @@ import {
   parseSignalStats,
   renderMastering,
   scoreBoundary,
-} from "@/lib/video-mastering";
+} from "../video-mastering.ts";
 
 const run = promisify(execFile);
 
@@ -113,7 +113,7 @@ describe("video mastering FFmpeg integration", () => {
     const analysis = await analyzeMastering(source);
     expect(analysis.boundarySource).toBe("timeline");
     expect(analysis.boundaries).toHaveLength(1);
-    expect(analysis.boundaries[0].level).toBe("strong");
+    expect(analysis.boundaries[0]!.level).toBe("strong");
     expect(analysis.loudness).not.toBeNull();
 
     const output = join(directory, "master.mp4");

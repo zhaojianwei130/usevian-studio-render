@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildCoverVf } from "@/lib/video-composer/cover";
+import { buildCoverVf } from "../video-composer/cover.ts";
 
 describe("buildCoverVf", () => {
   it("short title → a single centered boxed drawtext (reuses the drawtext builder)", () => {

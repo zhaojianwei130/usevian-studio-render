@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFrameRate } from "@/lib/media-probe";
+import { parseFrameRate } from "../media-probe.ts";
 
 describe("media frame-rate parsing", () => {
   it("parses rational FFprobe rates and rejects invalid metadata", () => {

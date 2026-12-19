@@ -1,3 +1,4 @@
+import { ffmpegBin } from "../ffmpeg-path.ts";
 /**
  * Real-render regression for the shell-free overlay composers (cover / carousel / end-card).
  *
@@ -14,10 +15,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { existsSync } from "fs";
-import { buildCardVf } from "@/lib/video-composer/carousel";
-import { buildCoverVf } from "@/lib/video-composer/cover";
-import { buildEndCardFilter } from "@/lib/video-composer/end-card";
+import { buildDrawtext, wrapCaption, unshellFilter, resolveChineseFontFile } from "../video-composer/composer.ts";
+import { buildCoverVf } from "../video-composer/cover.ts";
+import { buildEndCardFilter } from "../video-composer/end-card.ts";
 
 const run = promisify(execFile);
 
@@ -40,17 +40,9 @@ async function hasDrawtext(bin: string): Promise<boolean> {
   }
 }
 
-/** Resolve an ffmpeg binary that supports drawtext: prefer the bundled ffmpeg-static, fall back to a system ffmpeg. */
 async function resolveFfmpeg(): Promise<string | null> {
-  try {
-    const mod: unknown = await import("ffmpeg-static");
-    const p = (mod as { default?: string }).default ?? (mod as unknown as string);
-    if (typeof p === "string" && existsSync(p) && (await hasDrawtext(p))) return p;
-  } catch {
-    /* fall through to system ffmpeg */
-  }
-  if (await hasDrawtext("ffmpeg")) return "ffmpeg";
-  return null;
+  const bin = ffmpegBin();
+  return await hasDrawtext(bin) ? bin : null;
 }
 
 let FF: string | null = null;
@@ -114,9 +106,7 @@ async function fcInk(fc: string): Promise<number> {
 }
 
 describe("drawtext 转义真渲染回归（execFile 无 shell 路径：cover/carousel/end-card）", () => {
-  const FONT = "/System/Library/Fonts/PingFang.ttc";
-  // Only the ASCII path is affected; a font isn't required to draw ASCII, but include one if present for realism.
-  const fontFile = existsSync(FONT) ? FONT : undefined;
+  const fontFile = resolveChineseFontFile();
 
   it("修复形态输出直连转义（\\:）、不再残留 pre-shell 双反斜杠（\\\\:）", () => {
     const vf = buildCardVf({ text: "A:B[C]", width: 1080, fontFile });
@@ -164,3 +154,45 @@ describe("drawtext 转义真渲染回归（execFile 无 shell 路径：cover/car
     expect(await oldFormBroken(inkFixed, reshell(fcFixed), fcInk)).toBe(true);
   }, 30000);
 });
+
+// 保留原轮播图的纯滤镜构造函数，仅用于转义回归。
+interface CardVfOpts {
+  text: string;
+  width: number;
+  fontFile?: string;
+  fontSize?: number;
+  fontColor?: string;
+}
+
+/**
+ * Build the -vf drawtext filter for one card: wrap the text to the card width and render each line as
+ * its own horizontally-centered drawtext, stacking the lines as a vertically-centered block.
+ * (A single multi-line drawtext is left-aligned; per-line drawtexts give true centering for a polished card.)
+ * Pure; reuses wrapCaption + buildDrawtext escaping.
+ *
+ * generateCard runs ffmpeg shell-free (execFile, with this filter as a raw -vf argv element), so no shell
+ * halves buildDrawtext's pre-shell double-backslash escaping. unshellFilter applies that halving here to
+ * yield the ffmpeg-direct form, otherwise an ASCII colon/bracket/backslash in the card text breaks the
+ * filtergraph parse or renders a stray backslash (Chinese card text lacks these chars, hiding the bug).
+ */
+function buildCardVf(o: CardVfOpts): string {
+  const fontSize = o.fontSize ?? Math.round(o.width * 0.055);
+  const lines = wrapCaption(o.text, fontSize, o.width).split("\n");
+  const lineH = Math.round(fontSize * 1.5);
+  const blockH = lines.length * lineH;
+  return unshellFilter(
+    lines
+      .map((line, i) =>
+        buildDrawtext({
+          fontFile: o.fontFile,
+          text: line || " ",
+          fontSize,
+          fontColor: o.fontColor ?? "white",
+          borderW: Math.max(2, Math.round(o.width * 0.004)),
+          x: "(w-text_w)/2",
+          y: `(h-${blockH})/2+${i * lineH}`,
+        }),
+      )
+      .join(","),
+  );
+}

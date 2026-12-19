@@ -1,3 +1,4 @@
+import { ffmpegBin } from "../ffmpeg-path.ts";
 /**
  * Real-render regression for caption style presets (standard / bold / minimal).
  *
@@ -13,12 +14,11 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { existsSync } from "fs";
 import { mkdtemp, writeFile, mkdir } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { buildComposeInvocation, type ComposeConfig } from "@/lib/video-composer/composer";
-import { captionPresetOverrides } from "@/lib/caption-presets";
+import { buildComposeInvocation, type ComposeConfig } from "../video-composer/composer.ts";
+import { captionPresetOverrides } from "../caption-presets.ts";
 
 const run = promisify(execFile);
 
@@ -33,15 +33,8 @@ async function hasDrawtext(bin: string): Promise<boolean> {
 }
 
 async function resolveFfmpeg(): Promise<string | null> {
-  try {
-    const mod: unknown = await import("ffmpeg-static");
-    const p = (mod as { default?: string }).default ?? (mod as unknown as string);
-    if (typeof p === "string" && existsSync(p) && (await hasDrawtext(p))) return p;
-  } catch {
-    /* fall through to system ffmpeg */
-  }
-  if (await hasDrawtext("ffmpeg")) return "ffmpeg";
-  return null;
+  const bin = ffmpegBin();
+  return await hasDrawtext(bin) ? bin : null;
 }
 
 let FF: string | null = null;
@@ -78,12 +71,12 @@ async function renderSubtitle(
   // outputArgs[0..1] are ["-map", "[vN]"]; swap the encode+file tail for a single raw gray frame on stdout
   const { stdout } = await run(
     FF as string,
-    [...inv.inputArgs, "-filter_complex_script", filterFile, inv.outputArgs[0], inv.outputArgs[1], "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+    [...inv.inputArgs, "-filter_complex_script", filterFile, inv.outputArgs[0]!, inv.outputArgs[1]!, "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
     { encoding: "buffer", maxBuffer: 1e8 },
   );
   if (process.env.CAPTION_PRESET_DUMP && dumpName) {
     await mkdir(process.env.CAPTION_PRESET_DUMP, { recursive: true });
-    await run(FF as string, [...inv.inputArgs, "-filter_complex_script", filterFile, inv.outputArgs[0], inv.outputArgs[1], "-frames:v", "1", "-y", join(process.env.CAPTION_PRESET_DUMP, `${dumpName}.png`)]);
+    await run(FF as string, [...inv.inputArgs, "-filter_complex_script", filterFile, inv.outputArgs[0]!, inv.outputArgs[1]!, "-frames:v", "1", "-y", join(process.env.CAPTION_PRESET_DUMP, `${dumpName}.png`)]);
   }
   let ink = 0; // bright pixels: white caption glyphs
   let dark = 0; // dark pixels: translucent box / black stroke (background Y≈65 counts as neither)

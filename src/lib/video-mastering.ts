@@ -2,12 +2,12 @@ import { execFile } from "child_process";
 import { copyFile, mkdir, readFile, rm, writeFile } from "fs/promises";
 import { dirname } from "path";
 import { promisify } from "util";
-import { buildAigcMetadataArgv } from "@/lib/compliance-metadata";
-import { ffmpegBin } from "@/lib/ffmpeg-path";
-import { validateMediaFile } from "@/lib/media-validate";
-import { probeMedia } from "@/lib/media-probe";
-import { COMPOSE_TIMEOUT_MS, withComposeSlot } from "@/lib/video-composer/composer";
-import { detectSceneTimes } from "@/lib/video-composer/contact-sheet";
+import { buildAigcMetadataArgv } from "./compliance-metadata.ts";
+import { ffmpegBin } from "./ffmpeg-path.ts";
+import { validateMediaFile } from "./media-validate.ts";
+import { probeMedia } from "./media-probe.ts";
+import { COMPOSE_TIMEOUT_MS, withComposeSlot } from "./video-composer/composer.ts";
+import { detectSceneTimes } from "./video-composer/contact-sheet.ts";
 
 const execFileAsync = promisify(execFile);
 const MAX_BOUNDARIES = 40;
@@ -135,7 +135,7 @@ export function parseLoudnormMeasurement(log: string): LoudnessMeasurement | nul
 function thinTimes(times: number[], limit: number): { times: number[]; truncated: boolean } {
   if (times.length <= limit) return { times, truncated: false };
   return {
-    times: Array.from({ length: limit }, (_, index) => times[Math.round((index * (times.length - 1)) / (limit - 1))]),
+    times: Array.from({ length: limit }, (_, index) => times[Math.round((index * (times.length - 1)) / (limit - 1))]!),
     truncated: true,
   };
 }
@@ -236,6 +236,7 @@ export function buildMasteringArgs(input: {
   videoPath: string;
   outputPath: string;
   contentId: string;
+  aigc?: false | { serviceProvider: string };
   duration: number;
   hasAudio: boolean;
   loudness: LoudnessMeasurement | null;
@@ -261,9 +262,9 @@ export function buildMasteringArgs(input: {
     }
   }
   args.push(
-    "-map_metadata", "0",
+    "-map_metadata", input.aigc === false ? "-1" : "0",
     "-movflags", "+faststart",
-    ...buildAigcMetadataArgv({ contentId: input.contentId }),
+    ...(input.aigc ? buildAigcMetadataArgv({ contentId: input.contentId, serviceProvider: input.aigc.serviceProvider }) : []),
     "-t", input.duration.toFixed(3),
     input.outputPath
   );
@@ -274,6 +275,7 @@ export async function renderMastering(input: {
   videoPath: string;
   outputPath: string;
   contentId: string;
+  aigc?: false | { serviceProvider: string };
   analysis: MasteringAnalysis;
   options: MasteringOptions;
 }): Promise<string> {

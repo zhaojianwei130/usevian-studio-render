@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { PLATFORM_SPECS, getPlatformSpec, getOffSiteQrPolicy } from "@/lib/platform-specs";
+import { PLATFORM_SPECS, getPlatformSpec, getOffSiteQrPolicy } from "../platform-specs.ts";
 
 describe("platform-specs（多平台导出规格）", () => {
   it("含国内外带货平台（域内含视频号；海外含 TikTok / Reels / Shorts）", () => {

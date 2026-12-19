@@ -8,8 +8,8 @@
  */
 import { dirname } from "path";
 import { mkdir } from "fs/promises";
-import { ffmpegBin, ffprobeBin } from "@/lib/ffmpeg-path";
-import { buildDrawtext, unshellFilter } from "./composer";
+import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
+import { buildDrawtext, unshellFilter, resolveChineseFontFile } from "./composer.ts";
 
 export interface EndCardVfOpts {
   /** video pixel width (from ffprobe) */
@@ -75,8 +75,9 @@ async function probeVideo(videoPath: string): Promise<{ width: number; duration:
       videoPath,
     ]);
     const nums = String(stdout).trim().split(/\s+/).map((x) => parseFloat(x));
-    const width = Number.isFinite(nums[0]) && nums[0] > 0 ? Math.round(nums[0]) : 1080;
-    const duration = Number.isFinite(nums[1]) && nums[1] > 0 ? nums[1] : 0;
+    const [w = 0, d = 0] = nums;
+    const width = Number.isFinite(w) && w > 0 ? Math.round(w) : 1080;
+    const duration = Number.isFinite(d) && d > 0 ? d : 0;
     return { width, duration };
   } catch {
     return { width: 1080, duration: 0 };
@@ -103,7 +104,7 @@ export async function generateEndCard(opts: {
     qrRatio: opts.qrRatio,
     seconds: opts.seconds,
     ctaText: opts.ctaText,
-    fontFile: opts.fontFile,
+    fontFile: opts.fontFile ?? resolveChineseFontFile(),
   });
   await mkdir(dirname(opts.outPath), { recursive: true });
   await run(ffmpegBin(), [

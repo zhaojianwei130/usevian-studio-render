@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { wrapCaption, chunkCaption } from "@/lib/video-composer/composer";
+import { wrapCaption, chunkCaption } from "../video-composer/composer.ts";
 
 // width estimation consistent with component: CJK≈fontSize, Latin≈fontSize×0.55; max frameWidth×0.86
 const fits = (line: string, fontSize: number, frameWidth: number) => {
@@ -62,10 +62,10 @@ describe("chunkCaption（rapid 短句卡切分）", () => {
     const txt = "清晨的海浪轻轻拍打着柔软的沙滩";
     const out = chunkCaption(txt, 0, 6);
     expect(out.length).toBeGreaterThan(1);
-    expect(out[0].startTime).toBe(0);
-    expect(out[out.length - 1].endTime).toBe(6);
+    expect(out[0]!.startTime).toBe(0);
+    expect(out[out.length - 1]!.endTime).toBe(6);
     // ordered, non-overlapping
-    for (let i = 1; i < out.length; i++) expect(out[i].startTime).toBeCloseTo(out[i - 1].endTime, 3);
+    for (let i = 1; i < out.length; i++) expect(out[i]!.startTime).toBeCloseTo(out[i - 1]!.endTime, 3);
     // rejoined text equals original (Chinese has no spaces)
     expect(out.map((c) => c.text).join("")).toBe(txt);
   });
@@ -94,14 +94,14 @@ describe("chunkCaption（rapid 短句卡切分）", () => {
     // every card boundary sits on punctuation: non-final cards end with a mark, no card starts with one
     const punct = /[。！？；，、：…!?;,.]/;
     for (let i = 0; i < out.length; i++) {
-      const chars = Array.from(out[i].text);
-      expect(punct.test(chars[0])).toBe(false);
-      if (i < out.length - 1) expect(punct.test(chars[chars.length - 1])).toBe(true);
+      const chars = Array.from(out[i]!.text);
+      expect(punct.test(chars[0]!)).toBe(false);
+      if (i < out.length - 1) expect(punct.test(chars[chars.length - 1]!)).toBe(true);
     }
     // ordered, non-overlapping, exact endpoints
-    expect(out[0].startTime).toBe(0);
-    expect(out[out.length - 1].endTime).toBe(20);
-    for (let i = 1; i < out.length; i++) expect(out[i].startTime).toBeCloseTo(out[i - 1].endTime, 3);
+    expect(out[0]!.startTime).toBe(0);
+    expect(out[out.length - 1]!.endTime).toBe(20);
+    for (let i = 1; i < out.length; i++) expect(out[i]!.startTime).toBeCloseTo(out[i - 1]!.endTime, 3);
   });
 
   it("小数点不拆（9.9 元不被切成 9/.9）", () => {
@@ -127,7 +127,7 @@ describe("chunkCaption（rapid 短句卡切分）", () => {
 
 describe("千分位价格保护 + 行首禁则（带货文案高频场景）", () => {
   it("chunkCaption：¥1,299 的千分位逗号不切卡", async () => {
-    const { chunkCaption } = await import("@/lib/video-composer/composer");
+    const { chunkCaption } = await import("../video-composer/composer.ts");
     const cards = chunkCaption("原价¥1,299，今天只要¥399，手慢无", 0, 6);
     // 千分位不打断：没有任何一张卡以「299」开头（说明 1,299 被错误切开）
     expect(cards.some((c) => c.text.startsWith("299"))).toBe(false);
@@ -137,14 +137,14 @@ describe("千分位价格保护 + 行首禁则（带货文案高频场景）", (
   });
 
   it("chunkCaption：时间 3:45 的冒号不切卡", async () => {
-    const { chunkCaption } = await import("@/lib/video-composer/composer");
+    const { chunkCaption } = await import("../video-composer/composer.ts");
     const cards = chunkCaption("下午3:45开抢，先到先得", 0, 4);
     expect(cards.some((c) => c.text.includes("3:45"))).toBe(true);
     expect(cards.some((c) => c.text.startsWith("45"))).toBe(false);
   });
 
   it("wrapCaption：折行点落在闭合标点前时把标点挤回上一行（行首禁则）", async () => {
-    const { wrapCaption } = await import("@/lib/video-composer/composer");
+    const { wrapCaption } = await import("../video-composer/composer.ts");
     // 构造让宽度刚好在「，」前断行的文本：fontSize 46、宽 460 → 每行约 8.6 个 CJK
     const wrapped = wrapCaption("一二三四五六七八，九十", 46, 460 / 0.86);
     for (const line of wrapped.split("\n")) {

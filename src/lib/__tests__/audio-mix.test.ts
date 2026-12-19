@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BGM_VOLUME, normalizeBgmVolume, resolveBgmMix } from "@/lib/audio-mix";
+import { DEFAULT_BGM_VOLUME, normalizeBgmVolume, resolveBgmMix } from "../audio-mix.ts";
 
 describe("audio mix policy", () => {
   it("clamps unsafe BGM levels and keeps a stable default", () => {

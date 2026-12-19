@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { VOICE_GROUND_CHAIN, roomToneSource } from "../video-composer/voice-ground";
-import { buildComposeCommand, type ComposeConfig } from "../video-composer/composer";
+import { VOICE_GROUND_CHAIN, roomToneSource } from "../video-composer/voice-ground.ts";
+import { buildComposeCommand, type ComposeConfig } from "../video-composer/composer.ts";
 
 /**
  * Voice grounding contract: TTS narration passes the de-broadcast chain and a room-tone bed

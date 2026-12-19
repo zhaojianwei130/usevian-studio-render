@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CAPTION_SAFE_BOTTOM_RATIO, karaokeSafeMarginV } from "@/lib/video-composer/safe-zone";
+import { CAPTION_SAFE_BOTTOM_RATIO, karaokeSafeMarginV } from "../video-composer/safe-zone.ts";
 
 describe("字幕安全区", () => {
   it("底部安全比例与商品卡 0.17 底距一致", () => {

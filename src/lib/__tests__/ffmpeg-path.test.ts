@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { ffmpegBin, ffprobeBin } from "@/lib/ffmpeg-path";
-import { buildComposeCommand, type ComposeConfig } from "@/lib/video-composer/composer";
+import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
+import { buildComposeCommand, type ComposeConfig } from "../video-composer/composer.ts";
 
 const origFf = process.env.FFMPEG_PATH;
 const origFp = process.env.FFPROBE_PATH;

@@ -14,9 +14,9 @@
  * - max_volume not found → conservatively return true (avoid accidentally suppressing genuine model voice/sfx).
  */
 export function isAudibleFromVolumedetect(stderr: string, thresholdDb = -50): boolean {
-  const m = /max_volume:\s*(-?(?:inf|\d+(?:\.\d+)?))\s*dB/i.exec(stderr || "");
+  const m = (stderr || "").match(/max_volume:\s*(-?(?:inf|\d+(?:\.\d+)?))\s*dB/i);
   if (!m) return true;
-  const v = m[1].toLowerCase();
+  const v = m[1]!.toLowerCase();
   if (v === "-inf" || v === "inf") return false;
   const db = parseFloat(v);
   return Number.isFinite(db) ? db > thresholdDb : true;

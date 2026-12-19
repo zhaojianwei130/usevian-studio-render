@@ -6,7 +6,7 @@ import {
   safeEncodeParams,
   isRenderPreset,
   recommendPreset,
-} from "@/lib/compose-presets";
+} from "../compose-presets.ts";
 
 describe("resolveRenderProfile（渲染质量预设）", () => {
   it("快速=720p/veryfast、标准=1080p/medium、高清=1080p/slow", () => {

@@ -8,7 +8,7 @@
  * Rationale (2026 survey): unattended batch pipelines shipping black/silent/truncated videos is a top
  * complaint against this tool category; only the largest agent-first systems run automated output QA.
  */
-import { ffmpegBin, ffprobeBin } from "@/lib/ffmpeg-path";
+import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
 
 export type QcLevel = "ok" | "warn" | "fail";
 
@@ -94,7 +94,7 @@ export function parseBlackdetect(stderr: string): QcSegment[] {
   const out: QcSegment[] = [];
   const re = /black_start:\s*(-?[\d.]+)\s+black_end:\s*(-?[\d.]+)\s+black_duration:\s*(-?[\d.]+)/g;
   for (const m of stderr.matchAll(re)) {
-    out.push({ start: parseFloat(m[1]), end: parseFloat(m[2]), duration: parseFloat(m[3]) });
+    out.push({ start: parseFloat(m[1]!), end: parseFloat(m[2]!), duration: parseFloat(m[3]!) });
   }
   return out;
 }
@@ -105,12 +105,12 @@ export function parseSilencedetect(stderr: string): QcSegment[] {
   let pendingStart: number | null = null;
   const re = /silence_(start|end):\s*(-?[\d.]+)(?:\s*\|\s*silence_duration:\s*(-?[\d.]+))?/g;
   for (const m of stderr.matchAll(re)) {
-    if (m[1] === "start") {
-      pendingStart = parseFloat(m[2]);
+    if (m[1]! === "start") {
+      pendingStart = parseFloat(m[2]!);
     } else {
-      const end = parseFloat(m[2]);
-      const start = pendingStart ?? Math.max(0, end - (m[3] ? parseFloat(m[3]) : 0));
-      out.push({ start, end, duration: m[3] ? parseFloat(m[3]) : end - start });
+      const end = parseFloat(m[2]!);
+      const start = pendingStart ?? Math.max(0, end - (m[3]! ? parseFloat(m[3]!) : 0));
+      out.push({ start, end, duration: m[3]! ? parseFloat(m[3]!) : end - start });
       pendingStart = null;
     }
   }
@@ -126,10 +126,10 @@ export function parseFreezedetect(stderr: string): QcSegment[] {
   const re = /freeze_(start|end|duration):\s*(-?[\d.]+)/g;
   let pendingDuration: number | null = null;
   for (const m of stderr.matchAll(re)) {
-    const v = parseFloat(m[2]);
-    if (m[1] === "start") {
+    const v = parseFloat(m[2]!);
+    if (m[1]! === "start") {
       pendingStart = v;
-    } else if (m[1] === "duration") {
+    } else if (m[1]! === "duration") {
       pendingDuration = v;
     } else {
       const start = pendingStart ?? Math.max(0, v - (pendingDuration ?? 0));
@@ -145,8 +145,8 @@ export function parseFreezedetect(stderr: string): QcSegment[] {
 export function parseEbur128Summary(stderr: string): { loudness: number | null; truePeak: number | null } {
   let loudness: number | null = null;
   let truePeak: number | null = null;
-  for (const m of stderr.matchAll(/\bI:\s*(-?[\d.]+)\s*LUFS/g)) loudness = parseFloat(m[1]);
-  for (const m of stderr.matchAll(/\bPeak:\s*(-?[\d.]+)\s*dBFS/g)) truePeak = parseFloat(m[1]);
+  for (const m of stderr.matchAll(/\bI:\s*(-?[\d.]+)\s*LUFS/g)) loudness = parseFloat(m[1]!);
+  for (const m of stderr.matchAll(/\bPeak:\s*(-?[\d.]+)\s*dBFS/g)) truePeak = parseFloat(m[1]!);
   return { loudness, truePeak };
 }
 

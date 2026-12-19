@@ -12,7 +12,7 @@
  *
  * Pure functions, zero I/O — unit-testable and safe for direct SVG rasterization + FFmpeg wiring.
  */
-import { getPlatformSpec } from "@/lib/platform-specs";
+import { getPlatformSpec } from "./platform-specs.ts";
 
 export const ECOMMERCE_OVERLAY_TYPES = [
   "price-drop",
@@ -326,7 +326,7 @@ function wrapShortLines(text: string, maxCharsPerLine: number, maxLines: number)
   const words = cleaned.split(" ");
   let current = "";
   for (let i = 0; i < words.length; i++) {
-    const word = words[i];
+    const word = words[i]!;
     const next = current ? `${current} ${word}` : word;
     if (next.length <= limit || !current) {
       current = next.slice(0, limit + 2);
@@ -1057,7 +1057,7 @@ export function buildOverlayFiltergraph(
 
   let stepIdx = 0;
   for (let i = 0; i < behindItems.length; i++) {
-    const item = behindItems[i];
+    const item = behindItems[i]!;
     const nextLabel = `[ov_behind_${i}]`;
     filters.push(
       ...buildKineticOverlayChain({
@@ -1090,7 +1090,7 @@ export function buildOverlayFiltergraph(
   prevLabel = afterFgLabel;
 
   for (let i = 0; i < frontItems.length; i++) {
-    const item = frontItems[i];
+    const item = frontItems[i]!;
     const nextLabel = i === frontItems.length - 1 ? finalOutputLabel : `[ov_front_${i}]`;
     filters.push(
       ...buildKineticOverlayChain({

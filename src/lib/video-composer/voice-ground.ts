@@ -29,7 +29,7 @@ export const VOICE_GROUND_CHAIN =
  */
 export function roomToneSource(amplitude = 0.008): string {
   return (
-    `anoisesrc=colour=brown:r=44100:amplitude=${amplitude},` +
+    `anoisesrc=colour=brown:r=44100:amplitude=${amplitude}:seed=1,` +
     `lowpass=f=400,aformat=sample_rates=44100:channel_layouts=stereo`
   );
 }

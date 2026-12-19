@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { easeExpr, interpolate } from "@/lib/video-composer/easing";
-import { MOTIONS } from "@/lib/video-composer/motions";
+import { easeExpr, interpolate } from "../video-composer/easing.ts";
+import { MOTIONS } from "../video-composer/motions.ts";
 
 describe("easeExpr", () => {
   it("linear 原样；easeOut/easeIn 各自公式", () => {
@@ -27,10 +27,10 @@ describe("interpolate", () => {
 
 describe("MOTIONS 已用缓动（非匀速）", () => {
   it("zoom_in_slow / ken_burns 用 easeOut，不再硬编码匀速增量", () => {
-    const zin = MOTIONS.zoom_in_slow.getFilter(1080, 1920, 3);
+    const zin = MOTIONS.zoom_in_slow!.getFilter(1080, 1920, 3);
     expect(zin).toContain("1-pow"); // eased
     expect(zin).not.toContain("min(zoom+0.002"); // old constant-speed increment replaced
     expect(zin).toContain("zoompan");
-    expect(MOTIONS.ken_burns.getFilter(1080, 1920, 3)).toContain("1-pow");
+    expect(MOTIONS.ken_burns!.getFilter(1080, 1920, 3)).toContain("1-pow");
   });
 });

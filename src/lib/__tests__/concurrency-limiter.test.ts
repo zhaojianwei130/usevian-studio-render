@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createLimiter } from "@/lib/concurrency";
+import { createLimiter } from "../concurrency.ts";
 
 /** Resolvable gate: lets the test control exactly when each task finishes */
 function gate() {
