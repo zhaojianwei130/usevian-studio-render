@@ -24,4 +24,5 @@ COPY --from=builder /app/dist/ ./dist/
 COPY --from=builder /prod/node_modules/ ./node_modules/
 COPY public/fonts/ ./public/fonts/
 USER node
-ENTRYPOINT ["node", "dist/cli/bench.js"]
+EXPOSE 8080
+ENTRYPOINT ["node", "dist/server/main.js"]

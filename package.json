@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('package.json', 'dist/package.json')\"",
+    "start": "node dist/server/main.js"
   },
   "dependencies": {
     "sharp": "^0.35.6"

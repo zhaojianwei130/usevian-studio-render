@@ -57,4 +57,44 @@ docker run --rm --network none usevian-studio-render
 
 ## 作业接口
 
-待补。
+构建后运行 `node dist/server/main.js` 或 `pnpm start`。镜像默认启动服务，需通过环境注入 `RENDER_KEY`。若要运行上面的镜像基准，请用 `docker run --rm --network none --entrypoint node usevian-studio-render dist/cli/bench.js`。
+
+| 环境变量 | 默认值与用途 |
+| --- | --- |
+| `RENDER_KEY` | 必填，调用方用 `X-Render-Key` 提交 |
+| `PORT` | 8080 |
+| `MAX_JOBS` | 1，含等待终态回调的作业 |
+| `WORK_ROOT` | `/tmp/jobs`，每个作业独占一个 `render_id` 子目录，结束清理，已有目录不接管 |
+| `MAX_ASSET_BYTES` | 2147483648，清单与每份素材分别限额 |
+| `ALLOW_HTTP` | 仅本地测试设为 `1`，默认要求所有地址使用 HTTPS，均不跟随重定向 |
+
+`GET /healthz` 返回 `{"ok":true,"version":"0.1.0","busy":0}`，版本取自构建时的包信息。向 `POST /run` 发送 JSON（上限 1 MiB），例如以下探测作业。示例地址和令牌仅为占位符，实际应使用本次作业的签名地址和独立随机令牌（至少 32 字节）。
+
+```json
+{
+  "job_id": "job_1",
+  "render_id": "r_1",
+  "kind": "probe",
+  "asset_urls": { "as_1": "https://storage.example/source" },
+  "callback_url": "https://studio.example/internal/render",
+  "callback_token": "replace-with-a-random-per-job-token",
+  "timeout_ms": 900000
+}
+```
+
+- `render_id` 和资产 id 匹配 `^[A-Za-z0-9_-]{1,64}$`。超时为正整数毫秒，缺省 15 分钟，最多 30 分钟。
+- `probe` 仅接收一个资产，无清单和上传。用 ffprobe 探测本地媒体，无音轨时音频编码及采样率为 `null`。
+- `compose` 还需 `manifest_url` 和 `output_urls`。其中 `video` 为必填的 MP4 上传地址，`cover` 为可选的 JPEG 上传地址。清单和素材分别 GET 一次，产物按实际长度和类型 PUT。仅上传有对应地址的产物。
+- 接受时返回 `202 {"accepted":true}`。校验错误返回 400 和 `bad_request`，鉴权失败 401，同一作业正在执行 409，满载 429，关停中 503。收到 SIGTERM 时中止在途执行，以可重试的 `internal` 通知，等待终态通知结束后退出。
+
+服务向回调基地址追加以下路径，POST JSON 中均含 `job_id` 和 `render_id`。
+
+| 路径 | 内容 |
+| --- | --- |
+| `/progress` | `stage` 为 `download`、`compose` 或 `upload`，另含 `percent`。合成进度最多每两秒一次，失败不重试 |
+| `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
+| `/failed` | `code`、`message` 和 `retryable`，仅 `download_failed`、`upload_failed`、`timeout`、`internal` 可重试 |
+
+验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知失败会再按 1、2、4、8、16 秒间隔重试，接收方需按作业去重。
+
+启动监听前可通过 [registerComposeExecutor](src/jobs/executor.ts) 注册实现。执行器须响应 `signal`，产物返回 `outputDir` 内普通文件的绝对路径。未注册时合成报告 `unsupported_feature`。执行器可通过异常的 `code` 报告 `invalid_manifest` 或 `unsupported_feature`，其他执行器错误和媒体探测失败归为 `compose_failed`。
