@@ -28,9 +28,12 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
     await download(job.manifest_url, manifestPath, limits.maxAssetBytes, signal);
   }
   const assetPaths: Record<string, string> = Object.create(null);
+  // parseJob 已保证探测作业只有一个资产，只有它需要回报源文件摘要。
+  let probeSha256: string | undefined;
   for (const [id, url] of Object.entries(job.asset_urls)) {
     assetPaths[id] = join(assetDir, id);
-    await download(url, assetPaths[id], limits.maxAssetBytes, signal);
+    const sha256 = await download(url, assetPaths[id], limits.maxAssetBytes, signal);
+    if (job.kind === "probe") probeSha256 = sha256;
   }
   const downloaded = now();
   const outputs: Record<string, { bytes: number; sha256: string }> = {};
@@ -38,7 +41,7 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   if (job.kind === "probe") {
     const metadata = await probeForCallback(Object.values(assetPaths)[0]!, signal);
     timings.total_ms = now() - start;
-    return { kind: job.kind, outputs, probe: metadata, timings };
+    return { kind: job.kind, outputs, probe: { ...metadata, sha256: probeSha256 }, timings };
   }
 
   let lastProgress = -Infinity;

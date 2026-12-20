@@ -27,15 +27,18 @@ function request(url: string, options: http.RequestOptions) {
 
 // 即使没有 Content-Length 或使用分块传输，也必须在越界的块写盘前停止。
 export async function saveDownload(source: Readable, path: string, limit: number, signal: AbortSignal) {
+  const hash = createHash("sha256");
   let bytes = 0;
   const meter = new Transform({
     transform(chunk: Buffer, _, next) {
       bytes += chunk.length;
-      if (bytes > limit) next(new JobError("asset_too_large"));
-      else next(null, chunk);
+      if (bytes > limit) return next(new JobError("asset_too_large"));
+      hash.update(chunk);
+      next(null, chunk);
     },
   });
   await pipeline(source, meter, createWriteStream(path, { flags: "wx" }), { signal });
+  return hash.digest("hex");
 }
 
 export async function download(url: string, path: string, limit: number, signal: AbortSignal) {
@@ -47,7 +50,7 @@ export async function download(url: string, path: string, limit: number, signal:
       source.destroy();
       throw new JobError("asset_too_large");
     }
-    await saveDownload(source, path, limit, signal);
+    return await saveDownload(source, path, limit, signal);
   } catch (error) {
     if (error instanceof JobError) throw error;
     throw new JobError("download_failed");

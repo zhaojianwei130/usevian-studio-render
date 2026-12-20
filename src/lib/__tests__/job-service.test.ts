@@ -38,6 +38,10 @@ const receiver = createServer(async (req, res) => {
     if (path === "/manifest") return res.end('{"version":1}');
     if (path === "/redirect") return res.writeHead(302, { Location: base + "/source" }).end();
     if (path === "/stall") return;
+    if (path === "/truncated") {
+      res.writeHead(200, { "Content-Length": video.length, Connection: "close" });
+      return res.end(video.subarray(0, -1));
+    }
     if (path === "/large") {
       res.write(video);
       return res.end(video);
@@ -157,7 +161,11 @@ it("探测两秒视频，验证回调原始字节的签名，且不上传文件"
   expect(await health()).toEqual({ ok: true, version: "1.2.3", busy: 0 });
   await submit(probeRequest(base));
   expect(await terminal("done")).toMatchObject({
-    kind: "probe", outputs: {}, probe: { ...expectedVideo, bytes: video.length, comment: null },
+    kind: "probe", outputs: {},
+    probe: {
+      ...expectedVideo, bytes: video.length, comment: null,
+      sha256: createHash("sha256").update(video).digest("hex"),
+    },
     timings: { compose_ms: 0, upload_ms: 0, total_ms: expect.any(Number), download_ms: expect.any(Number) },
   });
   expect(gets).toEqual(["/source"]);
@@ -201,11 +209,14 @@ it("拒绝缺密钥与非法地址的请求", async () => {
 it.each([
   ["/missing", "download_failed", true],
   ["/redirect", "download_failed", true],
+  ["/truncated", "download_failed", true],
   ["/large", "asset_too_large", false],
   ["/stall", "timeout", true],
 ] as const)("下载 %s 时只发一次请求并正确分类", async (path, code, retryable) => {
   await submit({ ...probeRequest(base), asset_urls: { as_1: base + path + "?" + query }, timeout_ms: 1500 });
   expect(await terminal("failed")).toMatchObject({ code, retryable });
+  expect(events.some(e => e.path === "/cb/done")).toBe(false);
+  for (const event of events) expect(event.body.toString()).not.toContain('"sha256"');
   expect(gets).toEqual([path]);
 });
 
