@@ -12,6 +12,26 @@ import { videoGraph, segments, type Segment } from "./video.ts";
 
 const run = promisify(execFile);
 
+// 基准采集器需要区分没有日志、读数全回绕和有效的零。普通毫秒回调不接收回绕值。
+export function parseBenchmarkAll(stderr: string, onTiming: NonNullable<Job["onTiming"]> & {
+  onBenchmark?(stage: "decode" | "encode", us: bigint | null): void;
+}) {
+  // 只读 real 前的完整字段，避免误取 user、sys 或其他数值的尾数。
+  const rows = /(?:^|[ \t])(-?\d+)[ \t]+real[ \t]+(decode|encode|flush)_video\b/gm;
+  for (const [, raw, step] of stderr.matchAll(rows)) {
+    const stage = step === "decode" ? "decode" : "encode";
+    const us = BigInt(raw!);
+    if (us > Number.MAX_SAFE_INTEGER || us < Number.MIN_SAFE_INTEGER) {
+      onTiming.onBenchmark?.(stage, null);
+    } else if (us >= 0n && onTiming.onBenchmark) {
+      onTiming.onBenchmark(stage, us);
+    } else {
+      // 负数仍交给原有的毫秒校验，不能抵消正常读数。
+      onTiming(stage, Number(us) / 1000);
+    }
+  }
+}
+
 async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part: Segment, file: string) {
   const { manifest: m, signal } = r;
   const { fps } = m.canvas;
@@ -29,9 +49,7 @@ async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part:
   ], { signal, maxBuffer: 32 * 1024 * 1024 });
   if (r.onTiming) {
     // benchmark_all 的 real 以微秒计，bench 滤镜以秒计。流水线与并行段的耗时可以重叠。
-    for (const [, us, step] of stderr.matchAll(/(\d+) real (decode|encode|flush)_video/g)) {
-      r.onTiming(step === "decode" ? "decode" : "encode", Number(us) / 1000);
-    }
+    parseBenchmarkAll(stderr, r.onTiming);
     for (const [, seconds] of stderr.matchAll(/\] t:([\d.]+) avg:/g)) {
       r.onTiming("compose", Number(seconds) * 1000);
     }

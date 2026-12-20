@@ -2,29 +2,55 @@
 import type { Job } from "../executor/types.ts";
 
 type Stage = Parameters<NonNullable<Job["onTiming"]>>[0];
+type VideoStage = "decode" | "encode";
+type Readings = { us?: bigint; skipped: number; warningIndex?: number };
 
-// -benchmark_all 的 real 是微秒。转成毫秒后再累加会掩盖负数，
-// 并且接近 2^64 的无符号读数早已丢失精度，不能再反推真实耗时。
 export function stageTimings(warnings: string[]) {
   const values: Record<Stage, number | null | "未测"> = {
     decode: "未测", compose: "未测", encode: "未测", mix: "未测", cover: "未测",
   };
+  const video: Record<VideoStage, Readings> = { decode: { skipped: 0 }, encode: { skipped: 0 } };
+
+  function onTiming(stage: Stage, ms: number) {
+    const previous = values[stage];
+    if (previous === null) return;
+    const total = (previous === "未测" ? 0 : previous) + ms;
+    if (!Number.isFinite(ms) || ms < 0 || total > Number.MAX_SAFE_INTEGER / 1000) {
+      values[stage] = null;
+      const reason = !Number.isFinite(ms) ? "非有限数" : ms < 0 ? "负数" : "微秒数超出安全整数范围，疑似回绕";
+      warnings.push(`stagesMs.${stage} 计时无效：${reason}`);
+      return;
+    }
+    values[stage] = total;
+  }
+
+  // 各段分别返回日志。按行检查回绕，安全的单行读数之和仍可能超过安全整数。
+  onTiming.onBenchmark = (stage: VideoStage, us: bigint | null) => {
+    const rows = video[stage];
+    if (us === null) {
+      rows.skipped++;
+      rows.warningIndex ??= warnings.length;
+      warnings[rows.warningIndex] = `stagesMs.${stage} 跳过 ${rows.skipped} 行回绕读数`;
+    } else {
+      rows.us = (rows.us ?? 0n) + us;
+    }
+  };
+
   return {
-    onTiming(stage: Stage, ms: number) {
-      const previous = values[stage];
-      if (previous === null) return;
-      const total = (previous === "未测" ? 0 : previous) + ms;
-      if (!Number.isFinite(ms) || ms < 0 || total > Number.MAX_SAFE_INTEGER / 1000) {
-        values[stage] = null;
-        const reason = !Number.isFinite(ms) ? "非有限数" : ms < 0 ? "负数" : "微秒数超出安全整数范围，疑似回绕";
-        warnings.push(`stagesMs.${stage} 计时无效：${reason}`);
-        return;
-      }
-      values[stage] = total;
-    },
+    onTiming,
     result() {
-      return Object.fromEntries(Object.entries(values).map(([stage, ms]) =>
-        [stage, typeof ms === "number" ? Math.round(ms) : ms]));
+      return Object.fromEntries(Object.entries(values).map(([stage, ms]) => {
+        if (ms !== null && (stage === "decode" || stage === "encode")) {
+          const { us, skipped } = video[stage];
+          // 图片预处理、封装也上报毫秒值，不能用它们掩盖视频计时行全部丢失。
+          if (us === undefined && skipped) return [stage, null];
+          if (us !== undefined) {
+            const extra = ms === "未测" ? 0 : ms;
+            return [stage, Number(us / 1000n) + Math.round(extra + Number(us % 1000n) / 1000)];
+          }
+        }
+        return [stage, typeof ms === "number" ? Math.round(ms) : ms];
+      }));
     },
   };
 }
