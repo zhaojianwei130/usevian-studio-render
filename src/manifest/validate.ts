@@ -55,11 +55,9 @@ export function validateManifest(value: unknown, maxMs = 180_000) {
     if (!["none", "fade"].includes(s.transition_in.type)) invalid(path + ".transition_in.type", "unsupported_feature");
     if (!s.layers.length) invalid(path + ".layers", "unsupported_feature");
     for (const [j, l] of s.layers.entries()) {
-      const at = `${path}.layers[${j}]`;
-      if (l.kind === "avatar") invalid(at + ".kind", "unsupported_feature");
-      if (j > 0) invalid(at, "unsupported_feature");
-      const { x, y, w, h } = l.rect;
-      if (x !== 0 || y !== 0 || w !== 1 || h !== 1) invalid(at + ".rect", "unsupported_feature");
+      if (l.kind === "avatar" && l.chroma !== null) {
+        invalid(`${path}.layers[${j}].chroma`, "unsupported_feature");
+      }
     }
   }
   return { manifest, timing, warnings, references };

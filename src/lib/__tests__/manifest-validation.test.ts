@@ -64,12 +64,24 @@ for (const type of ["slide_left", "slide_up", "zoom", "wipe"] as const) {
   });
 }
 
-it("拒绝空图层、多媒体、非全屏和数字人并定位到对应字段", () => {
+it("空图层仍不支持，超过八层违反清单结构", () => {
   rejects(m => { m.scenes[0]!.layers = []; }, "unsupported_feature", "scenes[0].layers");
-  rejects(m => { m.scenes[0]!.layers.push(m.scenes[1]!.layers[0]!); }, "unsupported_feature", "scenes[0].layers[1]");
-  rejects(m => { m.scenes[0]!.layers[0]!.rect.w = 0.7; }, "unsupported_feature", "scenes[0].layers[0].rect");
-  rejects(m => { m.scenes[1]!.layers = [{
+  rejects(m => { m.scenes[0]!.layers = Array(9).fill(m.scenes[1]!.layers[0]!); }, "invalid_structure", "scenes[0].layers");
+});
+
+it("接受最多八个媒体图层并保留非全屏矩形", () => {
+  const m = fixture();
+  const layers = m.scenes[0]!.layers;
+  layers[0]!.rect.w = 0.7;
+  layers.push(...Array(7).fill(m.scenes[1]!.layers[0]!));
+  expect(validateManifest(m).manifest.scenes[0]!.layers).toEqual(layers);
+});
+
+it.each(["none", "circle", "rounded"] as const)("接受未启用色键的数字人遮罩 %s", mask => {
+  const m = fixture();
+  m.scenes[1]!.layers = [{
     kind: "avatar", asset: "blue", rect: full, in_ms: 0, out_ms: 800,
-    volume_db: null, mask: "circle", chroma: null, fit: "contain",
-  }]; }, "unsupported_feature", "scenes[1].layers[0].kind");
+    volume_db: null, mask, chroma: null, fit: "contain",
+  }];
+  expect(validateManifest(m).manifest.scenes[1]!.layers).toEqual(m.scenes[1]!.layers);
 });
