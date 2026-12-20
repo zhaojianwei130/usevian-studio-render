@@ -2,14 +2,16 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { composeExecutor } from "../executor/index.ts";
 import { ffmpeg, probe, quiet } from "../executor/local.ts";
 import type { Manifest, Scene } from "../manifest/schema.ts";
+import { sampleMemory } from "./bench-memory.ts";
+import { stageTimings } from "./bench-timing.ts";
 
 const run = promisify(execFile);
 
-async function fixture(dir: string) {
+async function fixture(dir: string, seconds: number) {
   const assetPaths: Record<string, string> = {};
   const assets: Manifest["assets"] = {};
   async function make(id: string, ext: string, source: string, ...args: string[]) {
@@ -35,7 +37,8 @@ async function fixture(dir: string) {
       <path fill="#fff" d="M20 60L40 20H50L70 60H58L45 32L32 60ZM80 20H92V60H80Z
         M110 24h${200 + i * 25}v12H110ZM110 44h180v12H110Z"/></svg>`);
   }
-  const scenes = ["photo", "wide", "tall", "photo", "wide", "tall"].map((asset, i): Scene => ({
+  const sequence = ["photo", "wide", "tall"];
+  const scenes = Array.from({ length: seconds / 5 }, (_, i) => sequence[i % 3]!).map((asset, i): Scene => ({
     id: `scene${i}`, duration_ms: i ? 5400 : 5000,
     transition_in: { type: i ? "fade" : "none", duration_ms: i ? 400 : 0 },
     layers: [{
@@ -62,7 +65,7 @@ async function fixture(dir: string) {
       sfx: [],
     },
     aigc: {
-      visible: { svg: "badge", start_ms: 0, end_ms: 30000, rect: { x: 0.75, y: 0.02, w: 0.23, h: 0.05 } },
+      visible: { svg: "badge", start_ms: 0, end_ms: seconds * 1000, rect: { x: 0.75, y: 0.02, w: 0.23, h: 0.05 } },
       metadata: { provider: "Usevian", content_id: "bench", label: "AIGC" },
     },
     output: { loudness_lufs: -16, audio_sample_rate: 48000, video: { codec: "h264", crf: 18 } },
@@ -73,33 +76,73 @@ async function fixture(dir: string) {
   return { assetPaths, manifestPath };
 }
 
-async function bench() {
+async function bench(seconds: number) {
   const dir = await mkdtemp(join(tmpdir(), "manifest-bench-"));
   try {
-    const input = await fixture(dir);
+    const input = await fixture(dir, seconds);
     const signal = new AbortController().signal;
-    const stagesMs = { decode: 0, compose: 0, encode: 0, mix: 0, cover: 0 };
+    const warnings: string[] = [];
+    const timings = stageTimings(warnings);
+    const stop = sampleMemory(ffmpeg(), warnings);
     const start = performance.now();
-    const { video } = await composeExecutor.run({
-      ...input, outputDir: join(dir, "out"), signal, onProgress() {},
-      onTiming(stage, ms) { stagesMs[stage] += ms; },
-    });
-    const elapsedMs = Math.round(performance.now() - start);
+    let video, elapsedMs, memory;
+    try {
+      ({ video } = await composeExecutor.run({
+        ...input, outputDir: join(dir, "out"), signal, onProgress() {},
+        onTiming: timings.onTiming,
+      }));
+      elapsedMs = Math.round(performance.now() - start);
+    } finally {
+      memory = await stop();
+    }
     const ffprobe = await probe(video, [
       "-show_entries", "stream=codec_name,width,height,r_frame_rate,nb_frames,sample_rate,time_base,duration_ts,duration:format=duration,size:format_tags=comment",
     ], signal);
-    console.log(JSON.stringify({
-      elapsedMs, concurrency: Number(process.env.COMPOSE_CONCURRENCY ?? cpus().length),
+    return {
+      seconds, elapsedMs, concurrency: Number(process.env.COMPOSE_CONCURRENCY ?? Math.max(1, cpus().length)),
       preset: process.env.X264_PRESET || "veryfast", crf: 18,
-      stagesMs: Object.fromEntries(Object.entries(stagesMs).map(([k, v]) => [k, v > 0 ? Math.round(v) : "未测"])),
-      ffprobe, nodeMaxRssKiB: process.resourceUsage().maxRSS, ffmpegMaxRssKiB: "未测", cpus: cpus().length,
-    }));
+      stagesMs: timings.result(), warnings, ffprobe,
+      nodeMaxRssKiB: process.resourceUsage().maxRSS, ...memory, cpus: cpus().length,
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-bench().catch(error => {
+async function matrix(seconds: number) {
+  const medians = [];
+  for (const concurrency of [1, 2, 4]) {
+    const pair = [];
+    for (const trial of [1, 2]) {
+      // 每轮单独启动，避免前一轮的堆和进程生命周期内的 maxRSS 影响下一轮。
+      const { stdout } = await run(process.execPath, [import.meta.filename, "--seconds", String(seconds)], {
+        env: { ...process.env, COMPOSE_CONCURRENCY: String(concurrency) },
+      });
+      const { ffprobe, ...row }: Awaited<ReturnType<typeof bench>> = JSON.parse(stdout);
+      console.log(JSON.stringify({ trial, ...row }));
+      pair.push(row);
+    }
+    const [a, b] = [pair[0]!, pair[1]!];
+    medians.push({
+      concurrency, elapsedMs: Math.round((a.elapsedMs + b.elapsedMs) / 2),
+      treeMaxRssKiB: a.treeMaxRssKiB === "未测" || b.treeMaxRssKiB === "未测" ? "未测"
+        : (a.treeMaxRssKiB + b.treeMaxRssKiB) / 2,
+    });
+  }
+  console.log(JSON.stringify({ seconds, medians }));
+}
+
+async function main() {
+  const { values } = parseArgs({ options: {
+    matrix: { type: "boolean" }, seconds: { type: "string", default: "30" },
+  } });
+  if (values.seconds !== "30" && values.seconds !== "60") throw new Error("--seconds 只支持 30 或 60");
+  const seconds = Number(values.seconds);
+  if (values.matrix) await matrix(seconds);
+  else console.log(JSON.stringify(await bench(seconds)));
+}
+
+main().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
