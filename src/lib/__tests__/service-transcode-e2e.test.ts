@@ -49,7 +49,8 @@ it("经 /run 转码只下载源视频，上传视频和封面，签名回调报�
   try {
     const base = await listen(receiver);
     const endpoint = await listen(service.server);
-    source = await readFile(await makeJobVideo(root));
+    const comment = '  {"AIGC":"保留原文"}\n';
+    source = await readFile(await makeJobVideo(root, comment));
     const job = {
       ...probeRequest(base), kind: "transcode", asset_urls: { source: base + "/source?" + query },
       output_urls: { video: base + "/video?" + query, cover: base + "/cover?" + query },
@@ -85,7 +86,7 @@ it("经 /run 转码只下载源视频，上传视频和封面，签名回调报�
     const uploaded = join(root, "uploaded.mp4");
     await writeFile(uploaded, uploads.get("/video?" + query)!.bytes);
     expect(done.probe).toMatchObject({ width: 192, height: 256, fps: 20, duration_ms: 1000 });
-    expect(done.probe).toEqual(await probe(uploaded, new AbortController().signal));
+    expect(done.probe).toEqual({ ...await probe(uploaded, new AbortController().signal), comment });
     expect(await readdir(work)).toEqual([]);
   } finally {
     await service.stop();

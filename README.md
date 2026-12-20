@@ -150,7 +150,7 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 | 路径 | 内容 |
 | --- | --- |
 | `/progress` | `stage` 为 `download`、`compose` 或 `upload`，另含 `percent`。合成进度最多每两秒一次，失败不重试 |
-| `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数、色彩标签与 HDR 标记）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
+| `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数、容器 `comment`、色彩标签与 HDR 标记）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
 | `/failed` | `code`、`message` 和 `retryable`，仅 `download_failed`、`upload_failed`、`timeout`、`internal` 可重试 |
 
 以下是探测一段 PQ 视频的 `/done` 回调示例。
@@ -161,6 +161,7 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
   "probe": {
     "width": 1920, "height": 1080, "fps": 30, "duration_ms": 2000,
     "video_codec": "hevc", "audio_codec": "aac", "audio_sample_rate": 48000, "bytes": 2410530,
+    "comment": null,
     "color": { "primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc", "range": "tv" },
     "hdr": true
   },
@@ -168,7 +169,9 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 }
 ```
 
-`probe` 作业报告源素材，`compose` 和 `transcode` 作业报告最终上传的成片。首个视频流的原色、传输、矩阵、范围取自 ffprobe，缺失或 `unknown` 的字段为 `null`。仅 `smpte2084`（PQ）和 `arib-std-b67`（HLG）令 `hdr` 为 `true`。无视频流时 `color` 为 `null`、`hdr` 为 `false`。清单合成的成片返回以下字段。
+`probe` 作业报告源素材，`compose` 和 `transcode` 作业报告最终上传的成片。三种作业均从对应文件的容器读取可选字段 `probe.comment`。标签名不区分大小写，缺失时返回 `null`。标签值按原文返回，包括首尾空白和换行。AIGC 元数据以 JSON 字符串返回。超过 64 KiB（65,536 个 UTF-8 字节）时，回调只保留上限内的完整字符前缀，文件中的标签不受影响。截断后 Studio 与原始元数据的逐字比对会按预期失败。
+
+首个视频流的原色、传输、矩阵、范围取自 ffprobe，缺失或 `unknown` 的字段为 `null`。仅 `smpte2084`（PQ）和 `arib-std-b67`（HLG）令 `hdr` 为 `true`。无视频流时 `color` 为 `null`、`hdr` 为 `false`。清单合成的成片返回以下字段。
 
 ```json
 {

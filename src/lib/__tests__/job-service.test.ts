@@ -157,7 +157,7 @@ it("探测两秒视频，验证回调原始字节的签名，且不上传文件"
   expect(await health()).toEqual({ ok: true, version: "1.2.3", busy: 0 });
   await submit(probeRequest(base));
   expect(await terminal("done")).toMatchObject({
-    kind: "probe", outputs: {}, probe: { ...expectedVideo, bytes: video.length },
+    kind: "probe", outputs: {}, probe: { ...expectedVideo, bytes: video.length, comment: null },
     timings: { compose_ms: 0, upload_ms: 0, total_ms: expect.any(Number), download_ms: expect.any(Number) },
   });
   expect(gets).toEqual(["/source"]);
@@ -171,7 +171,7 @@ it("合成只下载一次，按类型和长度上传，回调报告实际字节�
   const done = await terminal("done");
   expect(gets).toEqual(["/manifest", "/source"]);
   expect(done.kind).toBe("compose");
-  expect(done.probe).toEqual({ ...expectedVideo, bytes: video.length });
+  expect(done.probe).toEqual({ ...expectedVideo, bytes: video.length, comment: null });
   expect(puts).toHaveLength(2);
   for (const [name, body, type] of [["video", video, "video/mp4"], ["cover", cover, "image/jpeg"]] as const) {
     const put = puts.find(p => p.path === "/" + name)!;

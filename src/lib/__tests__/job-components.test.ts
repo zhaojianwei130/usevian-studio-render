@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it } from "vitest";
+import { probeForCallback } from "../../executor/local.ts";
 import { signedCallback } from "../../jobs/callback.ts";
 import { compose, registerComposeExecutor } from "../../jobs/executor.ts";
 import { probe } from "../../jobs/probe.ts";
@@ -117,6 +118,9 @@ it("探测无扩展名的真实素材，阻止把输出目录外的文件作为�
     const source = await makeJobVideo(root);
     const bytes = (await stat(source)).size;
     expect(await probe(source, new AbortController().signal)).toEqual({ ...expectedVideo, bytes });
+    expect(await probeForCallback(source, new AbortController().signal)).toEqual({
+      ...expectedVideo, bytes, comment: null,
+    });
     const out = join(root, "out");
     await mkdir(out);
     const link = join(out, "movie");
@@ -125,5 +129,20 @@ it("探测无扩展名的真实素材，阻止把输出目录外的文件作为�
     await expect(outputFile(out, link)).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("回调按 UTF-8 字节截断容器注释，保留刚好达限的原文且不拆分字符", async () => {
+  const prefix = "中".repeat(21845); // 65535 字节，只剩一个字节。
+  for (const [original, expected] of [[prefix + " ", prefix + " "], [prefix + "🎬尾", prefix]] as const) {
+    const root = await mkdtemp(join(tmpdir(), "job-comment-"));
+    try {
+      const source = await makeJobVideo(root, original);
+      const metadata = await probeForCallback(source, new AbortController().signal);
+      const done = signedCallback(parseJob(request, false), "done", { kind: "probe", probe: metadata });
+      expect((await done.json()).probe.comment).toBe(expected);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
 });

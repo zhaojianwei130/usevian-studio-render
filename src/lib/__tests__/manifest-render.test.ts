@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { composeExecutor } from "../../executor/index.ts";
+import { probeForCallback } from "../../executor/local.ts";
 import { duckEnvelope } from "../../executor/audio.ts";
 import type { Manifest } from "../../manifest/schema.ts";
 import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
@@ -108,6 +109,7 @@ it("三场景混音及全局标识，字幕严格左闭右开，转场中点逐�
   m.aigc.metadata = { provider: "服务方", content_id: "id1", label: "人工智能生成" };
   m.extras.cover_at_ms = 1000;
   const { video, cover } = await check(m, 61, true);
+  expect((await probeForCallback(video, new AbortController().signal)).comment).toBe(JSON.stringify(m.aigc.metadata));
   near(await pixel(video, 27, 540, 960), [255, 255, 255]);
   near(await pixel(video, 36, 540, 960), [0, 0, 255]);
   near(await pixel(video, 24, 540, 960), [128, 0, 128]);
