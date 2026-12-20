@@ -153,6 +153,8 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 | `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数、容器 `comment`、色彩标签与 HDR 标记）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
 | `/failed` | `code`、`message` 和 `retryable`，仅 `download_failed`、`upload_failed`、`timeout`、`internal` 可重试 |
 
+仅 `probe` 作业的 `/done` 回调包含 `probe.sha256`。它是按下载的源文件原始字节计算的 SHA-256，表示为 64 位小写十六进制字符串。下载中断或超限时只回报失败，不返回摘要。`compose` 和 `transcode` 的产物摘要仍在 `outputs` 中。
+
 以下是探测一段 PQ 视频的 `/done` 回调示例。
 
 ```json
@@ -161,6 +163,7 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
   "probe": {
     "width": 1920, "height": 1080, "fps": 30, "duration_ms": 2000,
     "video_codec": "hevc", "audio_codec": "aac", "audio_sample_rate": 48000, "bytes": 2410530,
+    "sha256": "5b2c9d3fe11807a6b9c43d569fcb8af03a2d14b9ce628a578df4c38ab62d08e1",
     "comment": null,
     "color": { "primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc", "range": "tv" },
     "hdr": true

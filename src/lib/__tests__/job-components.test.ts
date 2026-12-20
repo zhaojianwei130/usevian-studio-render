@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +92,37 @@ it("未注册及执行器异常仅传递约定的错误码", async () => {
     } finally {
       restore();
     }
+  }
+});
+
+it("按原始字节计算下载摘要，分块边界不影响落盘内容和摘要", async () => {
+  const root = await mkdtemp(join(tmpdir(), "job-digest-"));
+  try {
+    const bytes = Buffer.from([0, 0xff, 0x80, 13, 10, 0xe4, 0xb8, 0xad]);
+    const expected = createHash("sha256").update(bytes).digest("hex");
+    const chunks = [bytes.subarray(0, 1), bytes.subarray(1, 6), bytes.subarray(6)];
+    for (const parts of [[bytes], chunks]) {
+      const path = join(root, "asset-" + parts.length);
+      const digest = await saveDownload(Readable.from(parts), path, bytes.length, new AbortController().signal);
+      expect(digest).toBe(expected);
+      expect(await readFile(path)).toEqual(bytes);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("下载流中断时拒绝返回前缀的摘要", async () => {
+  const root = await mkdtemp(join(tmpdir(), "job-interrupted-"));
+  try {
+    async function* interrupted() {
+      yield Buffer.from("ab");
+      throw new Error("下载中断");
+    }
+    await expect(saveDownload(Readable.from(interrupted()), join(root, "asset"), 4, new AbortController().signal))
+      .rejects.toThrow("下载中断");
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 
