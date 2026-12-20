@@ -59,8 +59,10 @@ it("不可见警告按全局帧边界计算，保留位置", () => {
 });
 
 for (const type of ["slide_left", "slide_up", "zoom", "wipe"] as const) {
-  it("明确拒绝未实现的转场 " + type, () => {
-    rejects(m => { m.scenes[1]!.transition_in.type = type; }, "unsupported_feature", "scenes[1].transition_in.type");
+  it("接受并保留进入转场 " + type, () => {
+    const m = fixture();
+    m.scenes[1]!.transition_in.type = type;
+    expect(validateManifest(m).manifest.scenes[1]!.transition_in).toEqual({ type, duration_ms: 400 });
   });
 }
 
