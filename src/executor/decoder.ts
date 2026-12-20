@@ -1,9 +1,10 @@
 import type { Media } from "../manifest/schema.ts";
 import { sourceTime } from "../manifest/timeline.ts";
+import { colorFields, streamColor, type ColorTags } from "./color.ts";
 import { probe } from "./local.ts";
 
 type Frames = {
-  streams: { time_base: string; start_pts?: number; pix_fmt: string }[];
+  streams: (ColorTags & { time_base: string; start_pts?: number; pix_fmt: string })[];
   frames: { best_effort_timestamp: number }[];
 };
 
@@ -12,14 +13,14 @@ export async function timestamps(path: string, layer: Media, duration: number, s
   const end = Math.ceil(sourceTime(layer, duration)) + 1000;
   const info: Frames = await probe(path, [
     "-select_streams", "v:0", "-read_intervals", `%${end / 1000}`,
-    "-show_entries", "stream=time_base,start_pts,pix_fmt:frame=best_effort_timestamp",
+    "-show_entries", `stream=time_base,start_pts,pix_fmt,${colorFields}:frame=best_effort_timestamp`,
   ], signal);
   const stream = info.streams[0]!;
   const [num, den] = stream.time_base.split("/").map(Number);
   const start = stream.start_pts ?? 0;
   const times = info.frames.map(f => (f.best_effort_timestamp - start) * num! * 1000 / den!);
   if (!times.length || !times.every(Number.isFinite)) throw new Error("缺少视频帧时间戳");
-  return { times, opaque: /^(?:yuvj?\d+p|nv12|rgb24|bgr24|gray)/.test(stream.pix_fmt) };
+  return { times, ...streamColor(stream), opaque: /^(?:yuvj?\d+p|nv12|rgb24|bgr24|gray)/.test(stream.pix_fmt) };
 }
 
 // 用平衡的条件表达式查整数表，避免长场景把滤镜表达式解析栈耗尽。

@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { invalid } from "../manifest/errors.ts";
 import { placement } from "../manifest/geometry.ts";
 import { firstFrame, round } from "../manifest/timeline.ts";
+import { videoColors } from "./color.ts";
 import { lookup, selectFrames, timestamps } from "./decoder.ts";
 import { graphics } from "./graphics.ts";
 import { localInput, type Render } from "./local.ts";
@@ -31,13 +32,14 @@ async function picture(r: Render, id: string, file: string) {
   const meta = await image.metadata();
   if (meta.format === "svg") invalid(r.references.get(id)!, "asset_type_mismatch");
   // 将不带扩展名的位图统一解码为本作业生成的 PNG，不向额外的解复用器开放素材。
-  await image.png().toFile(file);
+  await image.toColourspace("srgb").png().toFile(file);
   return { file, opaque: !meta.hasAlpha };
 }
 
 export function videoGraph(r: Render, dir: string) {
   const { manifest: m, timing } = r;
   const { fps, width, height, background } = m.canvas;
+  const colors = videoColors(r.signal);
   const sprites = graphics(r, dir);
   const images = new Map<string, ReturnType<typeof picture>>();
   const videos = new Map<number, ReturnType<typeof timestamps>>();
@@ -80,6 +82,7 @@ export function videoGraph(r: Render, dir: string) {
       const asset = m.assets[id]!;
       const ms = Array.from({ length: count }, (_, k) => ((part.first + k) * 1000 - start * fps) / fps);
       let source: string, opaque: boolean;
+      let scaleColor = "";
       const before = performance.now();
       if (asset.type === "image") {
         if (!images.has(id)) images.set(id, picture(r, id, join(dir, `image-${images.size}.png`)));
@@ -92,6 +95,9 @@ export function videoGraph(r: Render, dir: string) {
         const video = await videos.get(index)!;
         opaque = video.opaque;
         source = filter(input(r.paths[id]!, [...localInput, "-noautorotate"]) + selectFrames(video.times, layer, ms, fps));
+        const conversion = await colors(video, r.references.get(id)!);
+        if (conversion.before) source = filter(source + conversion.before);
+        scaleColor = conversion.scale;
       } else throw new Error("需要图片或视频");
       r.onTiming?.("decode", performance.now() - before);
       if (r.onTiming) source = filter(source + "bench=start");
@@ -103,7 +109,7 @@ export function videoGraph(r: Render, dir: string) {
       const frame = "n-1";
       const w = lookup(frame, boxes.map(b => Math.max(1, round(b.width))));
       const h = lookup(frame, boxes.map(b => Math.max(1, round(b.height))));
-      const scale = `scale=w='${w}':h='${h}':eval=${motion ? "frame" : "init"}:flags=lanczos,setsar=1`;
+      const scale = `scale=w='${w}':h='${h}':eval=${motion ? "frame" : "init"}:flags=lanczos${scaleColor},setsar=1`;
       let base: string;
       if (opaque && fit === "cover" && !motion) {
         const box = boxes[0]!;
@@ -122,7 +128,7 @@ export function videoGraph(r: Render, dir: string) {
           const bw = round(box.width * (asset.width - 2 * dx) / asset.width);
           const bh = round(box.height * (asset.height - 2 * dy) / asset.height);
           back = filter(`${split}crop=iw-${2 * dx}:ih-${2 * dy}:${dx}:${dy}:exact=1,` +
-            `scale=${bw}:${bh}:flags=lanczos,setsar=1,format=${opaque ? "gbrp" : "rgba"},crop=${width}:${height}`);
+            `scale=${bw}:${bh}:flags=lanczos${scaleColor},setsar=1,format=${opaque ? "gbrp" : "rgba"},crop=${width}:${height}`);
           if (!opaque) back = filter(`${solid()}${back}overlay=format=rgb:shortest=1`);
           back = filter(`${back}format=gbrp,gblur=sigma=${sigma}:steps=3,lutrgb=r=val*0.8:g=val*0.8:b=val*0.8,format=rgb24`);
           if (asset.type === "image" && motion) {
@@ -152,7 +158,11 @@ export function videoGraph(r: Render, dir: string) {
         `offset=-${Math.round(offset * 1000 / fps)}us,format=rgb24`);
     }
     if (m.aigc.visible) result = await draw(result, [m.aigc.visible], 0);
-    filters.push(result + "format=yuv420p" + (r.onTiming ? ",bench=stop" : "") + "[out]");
+    // 编码器的色彩选项只写标签，像素必须在色度抽样时按相同的矩阵与范围转换。
+    // 7.1 的 libx264 实测仅给输出参数时原色和传输仍为 unknown，需同步标记滤镜输出帧。
+    filters.push(result + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
+      "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv" +
+      (r.onTiming ? ",bench=stop" : "") + "[out]");
     return { args, script: filters.join(";\n") };
   };
 }

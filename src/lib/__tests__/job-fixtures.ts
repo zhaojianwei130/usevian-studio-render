@@ -16,6 +16,7 @@ export async function makeJobVideo(dir: string) {
 
 export const expectedVideo = {
   width: 160, height: 90, fps: 30, duration_ms: 2000,
+  color: { primaries: null, transfer: null, matrix: null, range: null }, hdr: false,
   video_codec: "h264", audio_codec: "aac", audio_sample_rate: 48000,
 };
 
