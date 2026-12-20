@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { ffmpegBin, ffprobeBin } from "../lib/ffmpeg-path.ts";
 import { invalid } from "../manifest/errors.ts";
-import { validateManifest } from "../manifest/validate.ts";
+import { validateComposition } from "./layers.ts";
 import type { Job } from "./types.ts";
 
 const run = promisify(execFile);
@@ -42,7 +42,7 @@ export async function load(job: Job) {
   const json = await readFile(await local(manifestPath), { signal, encoding: "utf8" });
   let raw: unknown;
   try { raw = JSON.parse(json); } catch { invalid("$", "invalid_json"); }
-  const plan = validateManifest(raw);
+  const plan = validateComposition(raw);
   const paths: Record<string, string> = Object.create(null);
   for (const [id, at] of plan.references) {
     if (!Object.hasOwn(assetPaths, id) || !assetPaths[id]) invalid(at, "missing_asset");

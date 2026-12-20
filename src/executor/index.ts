@@ -42,9 +42,12 @@ async function renderParts(r: Render, dir: string, progress: Job["onProgress"]) 
   const limit = Number(process.env.COMPOSE_CONCURRENCY ?? Math.max(1, cpus().length));
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("并发数必须是正整数");
   const parts = segments(r).map((part, i) => ({ ...part, name: `part-${i}.mp4` }));
-  // 同样帧数下，模糊填充比单路缩放多一层全画布滤镜，优先调度以免拖慢收尾。
+  // 按所有图层估算负载，模糊填充还要单独缩放背景，优先调度以免拖慢收尾。
   function weight(part: Segment) {
-    const layers = part.scenes.reduce((n, i) => n + (r.manifest.scenes[i]!.layers[0]!.fit === "blur_fill" ? 2 : 1), 0);
+    let layers = 0;
+    for (const i of part.scenes) {
+      for (const layer of r.manifest.scenes[i]!.layers) layers += layer.fit === "blur_fill" ? 2 : 1;
+    }
     return layers * (part.end - part.first);
   }
   const queue = [...parts].sort((a, b) => weight(b) - weight(a));

@@ -1,15 +1,17 @@
-import type { Media } from "../manifest/schema.ts";
+import type { playback } from "./layers.ts";
 import { sourceTime } from "../manifest/timeline.ts";
 import { colorFields, streamColor, type ColorTags } from "./color.ts";
 import { probe } from "./local.ts";
+
+type Playback = ReturnType<typeof playback>;
 
 type Frames = {
   streams: (ColorTags & { time_base: string; start_pts?: number; pix_fmt: string })[];
   frames: { best_effort_timestamp: number }[];
 };
 
-// 每个场景只探测一次，三个分段共用同一份显示时间戳，兼容 B 帧和可变帧率。
-export async function timestamps(path: string, layer: Media, duration: number, signal: AbortSignal) {
+// 每个图层只探测一次，三个分段共用同一份显示时间戳，兼容 B 帧和可变帧率。
+export async function timestamps(path: string, layer: Playback, duration: number, signal: AbortSignal) {
   const end = Math.ceil(sourceTime(layer, duration)) + 1000;
   const info: Frames = await probe(path, [
     "-select_streams", "v:0", "-read_intervals", `%${end / 1000}`,
@@ -34,7 +36,7 @@ export function lookup(variable: string, values: number[], keys?: number[]) {
   return build(0, values.length - 1);
 }
 
-export function selectFrames(times: number[], layer: Media, sceneMs: number[], fps: number) {
+export function selectFrames(times: number[], layer: Playback, sceneMs: number[], fps: number) {
   let index = -1;
   const indices = sceneMs.map(ms => {
     const target = sourceTime(layer, ms);

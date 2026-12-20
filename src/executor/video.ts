@@ -2,11 +2,13 @@ import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { invalid } from "../manifest/errors.ts";
-import { placement } from "../manifest/geometry.ts";
+import { pixels, placement } from "../manifest/geometry.ts";
 import { firstFrame, round } from "../manifest/timeline.ts";
 import { videoColors } from "./color.ts";
 import { lookup, selectFrames, timestamps } from "./decoder.ts";
 import { graphics } from "./graphics.ts";
+import { playback, type Layer } from "./layers.ts";
+import { masks } from "./masks.ts";
 import { localInput, type Render } from "./local.ts";
 
 export type Segment = { first: number; end: number; scenes: number[] };
@@ -42,7 +44,8 @@ export function videoGraph(r: Render, dir: string) {
   const colors = videoColors(r.signal);
   const sprites = graphics(r, dir);
   const images = new Map<string, ReturnType<typeof picture>>();
-  const videos = new Map<number, ReturnType<typeof timestamps>>();
+  const maskFile = masks(dir);
+  const videos = new Map<Layer, ReturnType<typeof timestamps>>();
 
   return async (part: Segment, signal: AbortSignal) => {
     const args: string[] = [], filters: string[] = [];
@@ -73,14 +76,11 @@ export function videoGraph(r: Render, dir: string) {
       return base;
     }
 
-    async function scene(index: number) {
-      const s = m.scenes[index]!;
-      const start = timing.starts_ms[index]!;
-      const layer = s.layers[0]!;
-      if (layer.kind !== "media") throw new Error("需要媒体图层");
+    async function tile(item: Layer, duration: number, ms: number[], rect: ReturnType<typeof pixels>, bottom: boolean) {
+      const { width: rw, height: rh } = rect;
+      const layer = playback(item);
       const { asset: id, fit, motion } = layer;
       const asset = m.assets[id]!;
-      const ms = Array.from({ length: count }, (_, k) => ((part.first + k) * 1000 - start * fps) / fps);
       let source: string, opaque: boolean;
       let scaleColor = "";
       const before = performance.now();
@@ -91,8 +91,8 @@ export function videoGraph(r: Render, dir: string) {
         source = png(image.file);
         if (motion && fit !== "blur_fill") source = repeat(source);
       } else if (asset.type === "video") {
-        if (!videos.has(index)) videos.set(index, timestamps(r.paths[id]!, layer, s.duration_ms, signal));
-        const video = await videos.get(index)!;
+        if (!videos.has(item)) videos.set(item, timestamps(r.paths[id]!, layer, duration, signal));
+        const video = await videos.get(item)!;
         opaque = video.opaque;
         source = filter(input(r.paths[id]!, [...localInput, "-noautorotate"]) + selectFrames(video.times, layer, ms, fps));
         const conversion = await colors(video, r.references.get(id)!);
@@ -105,44 +105,83 @@ export function videoGraph(r: Render, dir: string) {
       // FFmpeg 7.1 实测白块宽度和左边界：scale(eval=frame) 和 overlay 坐标的 n
       // 都从 1 开始，前置 trim、tpad、fps 也不变。每段首帧对应 boxes[0]，
       // 即全局 part.first（含非整帧转场余量），尺寸和位置必须查同一行。
-      const boxes = (motion ? ms : [0]).map(t => placement(m.canvas, asset, fit, motion, t / s.duration_ms));
+      const boxes = (motion ? ms : [0]).map(t => placement(rect, asset, fit, motion, t / duration));
       const frame = "n-1";
       const w = lookup(frame, boxes.map(b => Math.max(1, round(b.width))));
       const h = lookup(frame, boxes.map(b => Math.max(1, round(b.height))));
       const scale = `scale=w='${w}':h='${h}':eval=${motion ? "frame" : "init"}:flags=lanczos${scaleColor},setsar=1`;
       let base: string;
-      if (opaque && fit === "cover" && !motion) {
+      // 先裁成与矩形等大的图块。运镜不能越界，包含模式的留白必须透出下层。
+      let transparent = !opaque;
+      if (fit === "cover" && !motion) {
         const box = boxes[0]!;
-        base = filter(`${source}${scale},format=rgb24,crop=${width}:${height}:${-round(box.left)}:${-round(box.top)}`);
+        base = filter(`${source}${scale},format=${opaque ? "rgb24" : "rgba"},crop=${rw}:${rh}:${-round(box.left)}:${-round(box.top)}`);
       } else {
         let back: string;
         if (fit === "blur_fill") {
-          const box = placement(m.canvas, asset, "cover");
+          const box = placement(rect, asset, "cover");
           const sigma = Math.min(width, height) * 0.03;
-          const split = `[bg${index}]`;
+          const split = `[bg${filters.length}]`;
           source = filter(`${source}split${split}`);
-          // 先剔除不会落入画布的源像素。每边留出 Lanczos 核的余量，
-          // 对齐色度采样后仍在完整画布上按指定 σ 模糊。
+          // 先剔除不会落入矩形的源像素。每边留出 Lanczos 核的余量，
+          // 对齐色度采样后仍按画布尺寸计算 σ。
           const dx = Math.max(0, Math.floor((-box.left * asset.width / box.width - 4) / 4) * 4);
           const dy = Math.max(0, Math.floor((-box.top * asset.height / box.height - 4) / 4) * 4);
           const bw = round(box.width * (asset.width - 2 * dx) / asset.width);
           const bh = round(box.height * (asset.height - 2 * dy) / asset.height);
           back = filter(`${split}crop=iw-${2 * dx}:ih-${2 * dy}:${dx}:${dy}:exact=1,` +
-            `scale=${bw}:${bh}:flags=lanczos${scaleColor},setsar=1,format=${opaque ? "gbrp" : "rgba"},crop=${width}:${height}`);
-          if (!opaque) back = filter(`${solid()}${back}overlay=format=rgb:shortest=1`);
-          back = filter(`${back}format=gbrp,gblur=sigma=${sigma}:steps=3,lutrgb=r=val*0.8:g=val*0.8:b=val*0.8,format=rgb24`);
+            `scale=${bw}:${bh}:flags=lanczos${scaleColor},setsar=1,format=${opaque ? "gbrp" : "gbrap"},crop=${rw}:${rh}`);
+          back = filter(`${back}gblur=sigma=${sigma}:steps=3,lutrgb=r=val*0.8:g=val*0.8:b=val*0.8,format=${opaque ? "rgb24" : "rgba"}`);
           if (asset.type === "image" && motion) {
             source = repeat(source);
             back = repeat(back);
           }
-        } else back = solid();
+        } else if (bottom) {
+          back = solid();
+          transparent = false;
+        } else {
+          back = filter(`color=c=black@0:s=${rw}x${rh}:r=${fps},format=rgba,trim=end_frame=${count}`);
+          transparent = true;
+        }
         const x = lookup(frame, boxes.map(b => round(b.left)));
         const y = lookup(frame, boxes.map(b => round(b.top)));
         const front = filter(`${source}${scale},format=rgba`);
-        base = filter(`${back}${front}overlay=x='${x}':y='${y}':format=rgb:shortest=1`);
+        base = filter(`${back}${front}overlay=x='${x}':y='${y}':format=rgb:shortest=1,format=${transparent ? "rgba" : "rgb24"}`);
+      }
+
+      if (item.kind === "avatar" && item.mask !== "none") {
+        let alpha = png(await maskFile(item.mask, rw, rh));
+        if (transparent) {
+          // 包含模式的留白和素材自带的透明度都要与遮罩相乘。
+          const copy = `[alpha${filters.length}]`;
+          base = filter(`${base}split${copy}`);
+          const coverage = filter(copy + "alphaextract");
+          alpha = filter(`${coverage}${alpha}blend=all_mode=multiply`);
+        }
+        base = filter(`${base}${alpha}alphamerge,format=rgba`);
+        transparent = true;
       }
       if (asset.type === "image" && !motion) base = repeat(base);
-      return draw(base, [...s.captions, ...s.overlays], start);
+      return { base, transparent };
+    }
+
+    async function scene(index: number) {
+      const s = m.scenes[index]!;
+      const start = timing.starts_ms[index]!;
+      const ms = Array.from({ length: count }, (_, k) => ((part.first + k) * 1000 - start * fps) / fps);
+      let base: string | undefined;
+      for (const layer of s.layers) {
+        signal.throwIfAborted();
+        const rect = pixels(m.canvas, layer.rect);
+        if (!rect.width || !rect.height) continue;
+        const full = !base && rect.width === width && rect.height === height;
+        const masked = layer.kind === "avatar" && layer.mask !== "none";
+        const block = await tile(layer, s.duration_ms, ms, rect, full && !masked);
+        // 保留全屏不透明底层的直通路径，避免每帧重复叠加画布底色。
+        base = full && !block.transparent ? block.base
+          : filter(`${base ?? solid()}${block.base}overlay=x=${rect.left}:y=${rect.top}:format=rgb:shortest=1`);
+      }
+      return draw(base ?? solid(), [...s.captions, ...s.overlays], start);
     }
 
     let result = await scene(part.scenes[0]!);
@@ -160,7 +199,8 @@ export function videoGraph(r: Render, dir: string) {
     if (m.aigc.visible) result = await draw(result, [m.aigc.visible], 0);
     // 编码器的色彩选项只写标签，像素必须在色度抽样时按相同的矩阵与范围转换。
     // 7.1 的 libx264 实测仅给输出参数时原色和传输仍为 unknown，需同步标记滤镜输出帧。
-    filters.push(result + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
+    // 4:2:0 每个色度样本只平均本组像素，避免双三次滤波跨过分屏边界串色。
+    filters.push(result + "scale=out_color_matrix=bt709:out_range=tv:flags=area,format=yuv420p," +
       "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv" +
       (r.onTiming ? ",bench=stop" : "") + "[out]");
     return { args, script: filters.join(";\n") };
