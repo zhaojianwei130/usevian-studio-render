@@ -1,5 +1,6 @@
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { transcode } from "../executor/transcode.ts";
 import { callback } from "./callback.ts";
 import { compose } from "./executor.ts";
 import { probe } from "./probe.ts";
@@ -41,15 +42,16 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   }
 
   let lastProgress = -Infinity;
-  const result = await compose({
-    manifestPath, assetPaths, outputDir, signal,
-    onProgress(percent) {
-      const time = performance.now();
-      if (!Number.isFinite(percent) || time - lastProgress < 2000) return;
-      lastProgress = time;
-      progress("compose", Math.max(0, Math.min(100, percent)));
-    },
-  });
+  function onProgress(percent: number) {
+    const time = performance.now();
+    if (!Number.isFinite(percent) || time - lastProgress < 2000) return;
+    lastProgress = time;
+    progress("compose", Math.max(0, Math.min(100, percent)));
+  }
+  if (job.kind === "transcode") onProgress(0);
+  const result = job.kind === "transcode"
+    ? await transcode(dir, job.transcode, !!job.output_urls.cover, signal)
+    : await compose({ manifestPath, assetPaths, outputDir, signal, onProgress });
   signal.throwIfAborted();
   const video = await outputFile(outputDir, result.video);
   const cover = result.cover && job.output_urls.cover ? await outputFile(outputDir, result.cover) : null;

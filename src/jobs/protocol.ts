@@ -9,9 +9,25 @@ interface BaseJob {
   timeout_ms: number;
 }
 
+export interface TranscodeOptions {
+  width: number;
+  height: number;
+  fit: "crop" | "blur_fill" | "pad";
+  fps?: number;
+  trim_ms?: number;
+  video_max_kbps: number;
+  crf: number;
+  audio_kbps: number;
+  max_bytes?: number;
+  cover_at_ms?: number;
+}
+
+type OutputUrls = { video: string; cover?: string };
+
 export type Job = BaseJob & (
   | { kind: "probe" }
-  | { kind: "compose"; manifest_url: string; output_urls: { video: string; cover?: string } }
+  | { kind: "compose"; manifest_url: string; output_urls: OutputUrls }
+  | { kind: "transcode"; transcode: TranscodeOptions; output_urls: OutputUrls }
 );
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -20,6 +36,33 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function check(ok: unknown, field: string): asserts ok {
   if (!ok) throw new Error(field + " 无效");
+}
+
+function onlyKeys(value: Record<string, unknown>, keys: string[], field: string) {
+  check(Object.keys(value).every(key => keys.includes(key)), field);
+}
+
+function parseTranscode(value: unknown, needsCover: boolean): TranscodeOptions {
+  check(object(value), "transcode");
+  onlyKeys(value, ["width", "height", "fit", "fps", "trim_ms", "video_max_kbps", "crf",
+    "audio_kbps", "max_bytes", "cover_at_ms"], "transcode");
+  function integer(n: unknown, key: string, min = 1, max = Number.MAX_SAFE_INTEGER): asserts n is number {
+    check(typeof n === "number" && Number.isSafeInteger(n) && n >= min && n <= max, "transcode." + key);
+  }
+  const { width, height, fit, fps, trim_ms, video_max_kbps, crf, audio_kbps, max_bytes, cover_at_ms } = value;
+  integer(width, "width", 128, 4096);
+  integer(height, "height", 128, 4096);
+  check(width % 2 === 0 && height % 2 === 0, "转码宽高");
+  check(fit === "crop" || fit === "blur_fill" || fit === "pad", "transcode.fit");
+  if (fps !== undefined) check(typeof fps === "number" && Number.isFinite(fps) && fps > 0, "transcode.fps");
+  if (trim_ms !== undefined) integer(trim_ms, "trim_ms");
+  // FFmpeg 的 bufsize 以比特计，须能容纳两倍最大码率（有符号 32 位）。
+  integer(video_max_kbps, "video_max_kbps", 1, Math.floor(0x7fffffff / 2000));
+  integer(crf, "crf", 18, 30);
+  integer(audio_kbps, "audio_kbps", 64, 320);
+  if (max_bytes !== undefined) integer(max_bytes, "max_bytes");
+  if (needsCover || cover_at_ms !== undefined) integer(cover_at_ms, "cover_at_ms", 0);
+  return { width, height, fit, fps, trim_ms, video_max_kbps, crf, audio_kbps, max_bytes, cover_at_ms };
 }
 
 export function parseJob(value: unknown, allowHttp: boolean): Job {
@@ -35,7 +78,7 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
   const { job_id, render_id, kind, callback_token, asset_urls, output_urls, timeout_ms = 900_000 } = value;
   check(typeof job_id === "string" && job_id.trim(), "job_id");
   check(typeof render_id === "string" && idPattern.test(render_id), "render_id");
-  check(kind === "compose" || kind === "probe", "kind");
+  check(kind === "compose" || kind === "probe" || kind === "transcode", "kind");
   check(typeof timeout_ms === "number" && Number.isInteger(timeout_ms)
     && timeout_ms > 0 && timeout_ms <= 1_800_000, "timeout_ms");
   check(typeof callback_token === "string" && Buffer.byteLength(callback_token) >= 32, "callback_token");
@@ -52,11 +95,19 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
       && (output_urls === undefined || object(output_urls) && !Object.keys(output_urls).length), "probe 参数");
     return { ...base, kind };
   }
-  const manifest_url = url(value.manifest_url, "manifest_url");
   check(object(output_urls), "output_urls");
-  for (const address of Object.values(output_urls)) url(address, "output_urls");
   const video = url(output_urls.video, "output_urls.video");
   const cover = output_urls.cover === undefined ? undefined : url(output_urls.cover, "output_urls.cover");
+  if (kind === "transcode") {
+    onlyKeys(value, ["job_id", "render_id", "kind", "callback_url", "callback_token", "timeout_ms",
+      "asset_urls", "output_urls", "transcode"], "转码作业");
+    check(Object.keys(assets).length === 1 && Object.hasOwn(assets, "source"), "asset_urls.source");
+    onlyKeys(output_urls, ["video", "cover"], "output_urls");
+    const transcode = parseTranscode(value.transcode, cover !== undefined);
+    return { ...base, kind, transcode, output_urls: { video, cover } };
+  }
+  const manifest_url = url(value.manifest_url, "manifest_url");
+  for (const address of Object.values(output_urls)) url(address, "output_urls");
   return { ...base, kind, manifest_url, output_urls: { video, cover } };
 }
 
@@ -68,6 +119,8 @@ const failures = {
   invalid_manifest: ["清单无效", false],
   unsupported_feature: ["暂不支持此合成功能", false],
   compose_failed: ["合成或媒体探测失败", false],
+  source_invalid: ["源文件不是可解码的视频", false],
+  too_large: ["成片超过大小上限", false],
   upload_failed: ["产物上传失败", true],
   internal: ["服务内部错误或正在关闭", true],
 } as const;

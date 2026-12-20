@@ -105,7 +105,45 @@ COMPOSE_CONCURRENCY=4 node dist/cli/bench-manifest.js --seconds 60
 - `render_id` 和资产 id 匹配 `^[A-Za-z0-9_-]{1,64}$`。超时为正整数毫秒，缺省 15 分钟，最多 30 分钟。
 - `probe` 仅接收一个资产，无清单和上传。用 ffprobe 探测本地媒体，无音轨时音频编码及采样率为 `null`。
 - `compose` 还需 `manifest_url` 和 `output_urls`。其中 `video` 为必填的 MP4 上传地址，`cover` 为可选的 JPEG 上传地址。清单和素材分别 GET 一次，产物按实际长度和类型 PUT。仅上传有对应地址的产物。
+- `transcode` 从已有成片导出其他平台规格。只下载 `asset_urls.source`，不接收清单，上传方式同 `compose`。
 - 接受时返回 `202 {"accepted":true}`。校验错误返回 400 和 `bad_request`，鉴权失败 401，同一作业正在执行 409，满载 429，关停中 503。收到 SIGTERM 时中止在途执行，以可重试的 `internal` 通知，等待终态通知结束后退出。
+
+### 转码作业
+
+```json
+{
+  "job_id": "job_2", "render_id": "r_2", "kind": "transcode",
+  "asset_urls": { "source": "https://storage.example/source" },
+  "output_urls": { "video": "https://storage.example/video", "cover": "https://storage.example/cover" },
+  "callback_url": "https://studio.example/internal/render",
+  "callback_token": "replace-with-a-random-per-job-token",
+  "timeout_ms": 900000,
+  "transcode": {
+    "width": 1080, "height": 1920, "fit": "crop", "fps": 30, "trim_ms": 60000,
+    "video_max_kbps": 6000, "crf": 20, "audio_kbps": 128,
+    "max_bytes": 524288000, "cover_at_ms": 1000
+  }
+}
+```
+
+转码请求拒绝未知字段，`asset_urls` 只能含 `source`，`output_urls` 必填 `video`、可选 `cover`。转码参数如下，除帧率外的数值均为安全整数。
+
+| 参数 | 约束与行为 |
+| --- | --- |
+| `width`、`height` | 各为 128 至 4096 的偶数 |
+| `fit` | `crop` 居中裁切，`blur_fill` 以放大模糊的原画面为背景、完整前景居中，`pad` 等比缩放加黑边 |
+| `fps` | 可选正数，只降不升，缺省保留源帧率 |
+| `trim_ms` | 可选正整数，仅超长时从开头截取，最后 300 毫秒音频淡出，短于 300 毫秒时全段淡出，画面至少保留一帧 |
+| `video_max_kbps` | 正整数，最高 1073741，FFmpeg 的 `maxrate` 取该值，`bufsize` 取两倍 |
+| `crf`、`audio_kbps` | 分别为 18 至 30、64 至 320 |
+| `max_bytes` | 可选正整数，限制最终 MP4 字节数 |
+| `cover_at_ms` | 非负整数，提供 `cover` 时必填。从最终成片取该时刻所在帧，超出末尾取最后一帧，输出同尺寸 JPEG |
+
+MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 kHz 双声道 AAC，缺音轨时补静音。只保留源容器的 `comment` 原文（含 AIGC 元数据），丢弃其余来源标签。转码不会重新排版字幕或标识。**居中裁切可能裁掉已压入画面的角标，Studio 应在派发前检查**。需要调整布局时从工程重新编译清单并提交 `compose`。
+
+首版超限时，以首版实测时长计算目标视频码率（kbps），取 `floor(max_bytes × 8 × 0.95 ÷ 时长毫秒 − audio_kbps)`，且不超过 `video_max_kbps`。目标低于 500 kbps 直接失败，否则从源文件重做一次两遍编码。预算不足或重编仍超限均回调 `too_large`，源文件不是可解码视频时回调 `source_invalid`，两者均不可重试。转码沿用 `compose` 进度阶段和 `compose_ms` 计时字段。
+
+### 作业回调
 
 服务向回调基地址追加以下路径，POST JSON 中均含 `job_id` 和 `render_id`。
 
@@ -130,7 +168,7 @@ COMPOSE_CONCURRENCY=4 node dist/cli/bench-manifest.js --seconds 60
 }
 ```
 
-`probe` 作业报告源素材，`compose` 作业报告成片。首个视频流的原色、传输、矩阵、范围取自 ffprobe，缺失或 `unknown` 的字段为 `null`。仅 `smpte2084`（PQ）和 `arib-std-b67`（HLG）令 `hdr` 为 `true`。无视频流时 `color` 为 `null`、`hdr` 为 `false`。清单合成的成片返回以下字段。
+`probe` 作业报告源素材，`compose` 和 `transcode` 作业报告最终上传的成片。首个视频流的原色、传输、矩阵、范围取自 ffprobe，缺失或 `unknown` 的字段为 `null`。仅 `smpte2084`（PQ）和 `arib-std-b67`（HLG）令 `hdr` 为 `true`。无视频流时 `color` 为 `null`、`hdr` 为 `false`。清单合成的成片返回以下字段。
 
 ```json
 {

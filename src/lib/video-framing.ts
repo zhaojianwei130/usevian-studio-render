@@ -27,7 +27,7 @@ export function parseVideoFraming(value: unknown): VideoFraming {
 export function buildVideoFramingFilter(width: number, height: number, value: VideoFraming): string {
   if (![width, height].every((n) => Number.isInteger(n) && n >= 2 && n <= 8192 && n % 2 === 0)) throw new RangeError("INVALID_OUTPUT_SIZE");
   const framing = parseVideoFraming(value);
-  const base = "[0:v:0]scale=trunc(iw*sar/2)*2:ih,setsar=1";
+  const base = "[0:V:0]scale=trunc(iw*sar/2)*2:ih,setsar=1";
   const fit = `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`;
   const fill = `scale=${width}:${height}:force_original_aspect_ratio=increase:force_divisible_by=2`;
   if (framing.mode === "crop") {
