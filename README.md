@@ -60,13 +60,20 @@ docker run --rm --network none usevian-studio-render
 ```sh
 node dist/cli/bench-manifest.js
 COMPOSE_CONCURRENCY=1 X264_PRESET=veryfast node dist/cli/bench-manifest.js
+node dist/cli/bench-manifest.js --matrix
+COMPOSE_CONCURRENCY=4 node dist/cli/bench-manifest.js --seconds 60
 ```
 
-该基准用本地 lavfi 和 SVG 轮廓生成六场景清单，包含运镜图片、横屏模糊填充、竖屏覆盖、淡化、字幕、弹出贴片、配音、音乐闪避和 AIGC 标识。输出为 1080×1920、30 fps、CRF 18 的 30 秒 MP4 和 JPEG 封面，探测后清理。标准输出是一行 JSON。
+该基准用本地 lavfi 和 SVG 轮廓生成六场景清单，包含运镜图片、横屏模糊填充、竖屏覆盖、淡化、字幕、弹出贴片、配音、音乐闪避和 AIGC 标识。输出为 1080×1920、30 fps、CRF 18 的 30 秒 MP4 和 JPEG 封面，探测后清理。`--seconds` 支持 30（默认，六场景）和 60（十二场景）。单次运行输出一行 JSON。
 
-- `elapsedMs` 是执行器从读取清单到交付视频和封面的实际耗时，不含生成素材和成片探测。可用 `ffprobe` 字段核对 900 帧、48 kHz 下 1,440,000 个采样及元数据。
+`--matrix` 按并发 1、2、4 顺序扫描，每档运行两次，覆盖外部设置的 `COMPOSE_CONCURRENCY`。每轮启动独立的基准进程，输出一行带 `trial` 的 JSON，省略成片探测详情。最后一行 `medians` 按并发汇总两次耗时和树峰值的中位数，耗时四舍五入至整数毫秒，任一轮缺少内存读数则该档内存标为「未测」。
+
+- `elapsedMs` 是执行器从读取清单到交付视频和封面的实际耗时，不含生成素材和成片探测。单次运行可用 `ffprobe` 字段核对 30 秒版的 900 帧和 48 kHz 下 1,440,000 个采样，60 秒版对应 1,800 帧和 2,880,000 个采样。
 - `stagesMs` 以毫秒计。解码含素材探测等待和 FFmpeg 解码，合成按 FFmpeg 的 `bench` 滤镜统计，编码含编码器刷新、音频归一化和最终封装。解码和编码使用 `-benchmark_all` 的 real 读数。混音和封面分别计时。并行分段与流水线各阶段存在重叠，累计值不能相加推算总耗时。
-- `nodeMaxRssKiB` 是 Node 进程的峰值常驻内存，不含 FFmpeg 子进程。后者无法从 Node 的 `process.resourceUsage()` 读取，标为「未测」。`cpus` 为逻辑 CPU 数。
+- 阶段无读数时为「未测」。收到负数、非有限数或累计微秒数超出安全整数范围时，该阶段输出 `null`，`warnings` 记录阶段和原因。
+- `nodeMaxRssKiB` 是 Node 进程生命周期内的峰值常驻内存。`cpus` 为逻辑 CPU 数。
+- 执行器运行期间每 100 ms 采样一次（Linux 读取 `/proc`，macOS 调用 `ps` 并排除采样命令本身）。`treeMaxRssKiB` 是该轮 Node 及全部后代同次 RSS 之和的峰值，`treeMaxProcs` 是该峰值时的进程数。`ffmpegMaxRssKiB` 单独取各次 FFmpeg 子进程 RSS 合计的峰值，不含 ffprobe。
+- 无可用样本的指标标为「未测」，采样中断原因写入 `warnings`。短命进程和瞬时峰值可能漏采，共享页可能重复计入 RSS，选容器规格时还应核对实际容器内存用量。
 
 ## 作业接口
 
