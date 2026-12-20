@@ -25,14 +25,16 @@ beforeAll(async () => {
   }
   await make("red", ".png", "color=red:s=320x180", "-frames:v", "1");
   await make("blue", ".mp4", "color=blue:s=320x180:r=30:d=1", "-f", "lavfi", "-i",
-    "sine=frequency=300:duration=1", "-c:v", "libx264", "-c:a", "aac");
+    "sine=frequency=300:duration=1", "-c:v", "libx264", "-c:a", "aac",
+    // 规范 1.1 §4.3：缺标签按 BT.709 解释。素材实际按 BT.601 编码，补上标签使其含义不变。
+    "-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv");
   // 中心色块随源帧变化，既能验证取帧，又能区分定格与从头重复。
   await make("silent", ".mp4", [
     "testsrc2=s=320x180:r=30:d=1",
     "drawbox=100:40:120:100:red:fill",
     "drawbox=100:40:120:100:white:fill:enable='between(n,6,8)'",
     "drawbox=100:40:120:100:blue:fill:enable='between(n,18,20)'",
-  ].join(","), "-c:v", "libx264");
+  ].join(","), "-c:v", "libx264", "-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv");
   await make("tone", ".wav", "sine=frequency=600:duration=0.4:sample_rate=48000");
   paths.mark = join(dir, "mark");
   await writeFile(paths.mark, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="white"/></svg>');

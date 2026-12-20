@@ -73,7 +73,9 @@ it("以全局帧时间计算非整帧淡化，低帧率视频按显示时间戳�
     const red = join(dir, "red.png"), silent = join(dir, "silent.mp4");
     await run(ffmpegBin(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1", red]);
     await run(ffmpegBin(), ["-v", "error", "-f", "lavfi", "-i",
-      "color=blue:s=320x180:r=10:d=1,drawbox=color=white:t=fill:enable='eq(n,2)'", "-c:v", "libx264", silent]);
+      "color=blue:s=320x180:r=10:d=1,drawbox=color=white:t=fill:enable='eq(n,2)'", "-c:v", "libx264",
+      // 规范 1.1 §4.3：素材按 BT.601 编码，补标签使缺标签按 BT.709 的规则不改变它的含义。
+      "-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv", silent]);
     const m = fixture(320, 180);
     m.scenes = [scene("red", 315), scene("silent", 500, 100)];
     const manifestPath = join(dir, "manifest.json");
