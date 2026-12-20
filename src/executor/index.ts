@@ -1,20 +1,85 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { cpus } from "node:os";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import sharp from "sharp";
 import { ManifestError } from "../manifest/errors.ts";
 import { mixAudio } from "./audio.ts";
 import { ffmpeg, load, quiet, type Render } from "./local.ts";
 import type { ComposeExecutor, Job } from "./types.ts";
-import { frames } from "./video.ts";
+import { videoGraph, segments, type Segment } from "./video.ts";
 
 const run = promisify(execFile);
 
-async function encode(r: Render, audio: string, file: string, audible: boolean, progress: Job["onProgress"]) {
+async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part: Segment, file: string) {
+  const { manifest: m, signal } = r;
+  const { fps } = m.canvas;
+  const { args, script } = await graph(part, signal);
+  await writeFile(file + ".txt", script, { signal });
+  const { stderr } = await run(ffmpeg(), [
+    ...quiet, ...(r.onTiming ? ["-loglevel", "info", "-nostats", "-benchmark_all"] : []),
+    ...args, "-filter_complex_threads", "1", "-filter_complex_script", file + ".txt", "-map", "[out]",
+    "-r", String(fps), "-fps_mode", "cfr", "-frames:v", String(part.end - part.first),
+    "-c:v", "libx264", "-threads", "2", "-preset", process.env.X264_PRESET || "veryfast", "-crf", String(m.output.video.crf),
+    // 30 fps 在段内每帧恰好 100 个时基单位。即使 199 段各自按微秒取整，
+    // concat 的累计误差仍小于半个单位，拼接后时间戳可精确还原。
+    "-pix_fmt", "yuv420p", "-video_track_timescale", "3000", "-movie_timescale", "48000", file,
+  ], { signal, maxBuffer: 32 * 1024 * 1024 });
+  if (r.onTiming) {
+    // benchmark_all 的 real 以微秒计，bench 滤镜以秒计。流水线与并行段的耗时可以重叠。
+    for (const [, us, step] of stderr.matchAll(/(\d+) real (decode|encode|flush)_video/g)) {
+      r.onTiming(step === "decode" ? "decode" : "encode", Number(us) / 1000);
+    }
+    for (const [, seconds] of stderr.matchAll(/\] t:([\d.]+) avg:/g)) {
+      r.onTiming("compose", Number(seconds) * 1000);
+    }
+  }
+}
+
+async function renderParts(r: Render, dir: string, progress: Job["onProgress"]) {
+  const limit = Number(process.env.COMPOSE_CONCURRENCY ?? Math.max(1, cpus().length));
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("并发数必须是正整数");
+  const parts = segments(r).map((part, i) => ({ ...part, name: `part-${i}.mp4` }));
+  // 同样帧数下，模糊填充比单路缩放多一层全画布滤镜，优先调度以免拖慢收尾。
+  function weight(part: Segment) {
+    const layers = part.scenes.reduce((n, i) => n + (r.manifest.scenes[i]!.layers[0]!.fit === "blur_fill" ? 2 : 1), 0);
+    return layers * (part.end - part.first);
+  }
+  const queue = [...parts].sort((a, b) => weight(b) - weight(a));
+  let done = 0, previous = 10;
+  const graph = videoGraph(r, dir);
+  function advance(count: number) {
+    done += count;
+    const percent = 10 + Math.floor(85 * done / r.timing.frames);
+    if (percent > previous) progress(percent);
+    previous = percent;
+  }
+
+  const stop = new AbortController();
+  const signal = AbortSignal.any([r.signal, stop.signal]);
+  async function worker() {
+    try {
+      while (queue.length) {
+        signal.throwIfAborted();
+        const part = queue.shift()!;
+        await encodePart({ ...r, signal }, graph, part, join(dir, part.name));
+        advance(part.end - part.first);
+      }
+    } catch (error) {
+      stop.abort(error);
+    }
+  }
+  // 任一分段失败就中止其余任务，所有写入结束后上层才能清理工作目录。
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, worker));
+  signal.throwIfAborted();
+  const list = join(dir, "parts.txt");
+  await writeFile(list, parts.map(part => "file " + part.name).join("\n") + "\n", { signal });
+  return list;
+}
+
+async function mux(r: Render, list: string, audio: string, file: string, audible: boolean) {
   const { manifest: m, timing, signal } = r;
-  const { width, height, fps } = m.canvas;
   const samples = timing.audio_samples;
   // loudnorm 内部会重采样。最后在 48 kHz 上校齐长度，同时避免 MP4 默认毫秒时基截断尾包。
   const filter = [
@@ -22,22 +87,14 @@ async function encode(r: Render, audio: string, file: string, audible: boolean, 
     ...(audible ? ["apad=whole_len=19200", `loudnorm=I=${m.output.loudness_lufs}:TP=-1.5:LRA=11`] : []),
     "aresample=48000", `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`,
   ];
-  const encoding = run(ffmpeg(), [
-    ...quiet, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${width}x${height}`,
-    "-framerate", String(fps), "-i", "pipe:0", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", audio,
-    "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", String(m.output.video.crf), "-pix_fmt", "yuv420p",
+  await run(ffmpeg(), [
+    ...quiet, "-f", "concat", "-safe", "1", "-i", list,
+    "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", audio,
+    "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:v", "copy",
     "-af", filter.join(","), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movie_timescale", "48000",
     ...(m.aigc.metadata ? ["-metadata", "comment=" + JSON.stringify(m.aigc.metadata)] : []),
     "-movflags", "+faststart", file,
   ], { signal });
-  const writer = pipeline(frames(r, progress), encoding.child.stdin!, { signal });
-  try {
-    await Promise.all([encoding, writer]);
-  } finally {
-    encoding.child.kill();
-    await Promise.allSettled([encoding, writer]);
-  }
 }
 
 async function cover(r: Render, video: string, file: string) {
@@ -61,10 +118,17 @@ async function compose(job: Job) {
     const audio = join(dir, "mix.pcm");
     const mp4 = join(dir, "video.mp4");
     const jpg = join(dir, "cover.jpg");
+    let start = performance.now();
     const audible = await mixAudio(r, audio);
+    r.onTiming?.("mix", performance.now() - start);
     job.onProgress(10);
-    await encode(r, audio, mp4, audible, job.onProgress);
+    const list = await renderParts(r, dir, job.onProgress);
+    start = performance.now();
+    await mux(r, list, audio, mp4, audible);
+    r.onTiming?.("encode", performance.now() - start);
+    start = performance.now();
     await cover(r, mp4, jpg);
+    job.onTiming?.("cover", performance.now() - start);
     job.signal.throwIfAborted();
     const video = join(job.outputDir, "video.mp4");
     const thumbnail = join(job.outputDir, "cover.jpg");

@@ -55,6 +55,19 @@ docker run --rm --network none usevian-studio-render
 
 基准在临时目录生成图片、有声视频、无声视频和两段正弦波，按六镜头合成 30 秒的 1080×1920 视频，结束时清理文件。耗时不含生成素材和探测成片。峰值内存以 KiB 表示，`nodeMaxRssKiB` 来自 Node 进程，`ffmpegMaxRssKiB` 由 GNU `/usr/bin/time -v` 测量，工具不可用时标为「未测」。镜像构建可用 `--build-arg APT_MIRROR=镜像域名` 指定 Debian 镜像。
 
+清单执行器使用独立基准，构建后运行：
+
+```sh
+node dist/cli/bench-manifest.js
+COMPOSE_CONCURRENCY=1 X264_PRESET=veryfast node dist/cli/bench-manifest.js
+```
+
+该基准用本地 lavfi 和 SVG 轮廓生成六场景清单，包含运镜图片、横屏模糊填充、竖屏覆盖、淡化、字幕、弹出贴片、配音、音乐闪避和 AIGC 标识。输出为 1080×1920、30 fps、CRF 18 的 30 秒 MP4 和 JPEG 封面，探测后清理。标准输出是一行 JSON。
+
+- `elapsedMs` 是执行器从读取清单到交付视频和封面的实际耗时，不含生成素材和成片探测。可用 `ffprobe` 字段核对 900 帧、48 kHz 下 1,440,000 个采样及元数据。
+- `stagesMs` 以毫秒计。解码含素材探测等待和 FFmpeg 解码，合成按 FFmpeg 的 `bench` 滤镜统计，编码含编码器刷新、音频归一化和最终封装。解码和编码使用 `-benchmark_all` 的 real 读数。混音和封面分别计时。并行分段与流水线各阶段存在重叠，累计值不能相加推算总耗时。
+- `nodeMaxRssKiB` 是 Node 进程的峰值常驻内存，不含 FFmpeg 子进程。后者无法从 Node 的 `process.resourceUsage()` 读取，标为「未测」。`cpus` 为逻辑 CPU 数。
+
 ## 作业接口
 
 构建后运行 `node dist/server/main.js` 或 `pnpm start`。镜像默认启动服务，需通过环境注入 `RENDER_KEY`。若要运行上面的镜像基准，请用 `docker run --rm --network none --entrypoint node usevian-studio-render dist/cli/bench.js`。
@@ -102,6 +115,8 @@ docker run --rm --network none usevian-studio-render
 ## 支持的清单功能
 
 从 `src/executor/index.ts` 导入 `composeExecutor`，按 [执行器接口](src/executor/types.ts) 传入本次作业的本地绝对路径、取消信号和进度回调。清单和素材位于同一作业目录内，`outputDir` 是其下的独立输出目录。成功返回 `video.mp4` 和 `cover.jpg` 的绝对路径。执行器只做本地合成，作业服务负责下载、上传和回调。
+
+执行器按全局帧号切分场景独占段和相邻淡化段，先分段编码，再用 concat 复制视频流并统一封装音轨。`COMPOSE_CONCURRENCY` 是单作业同时处理的最大分段数，默认为 `os.cpus().length`，可设为正整数。容器中可按 CPU 和内存配额调低该值。`X264_PRESET` 默认为 `veryfast`，只调整 x264 编码预设，分辨率、帧率和 CRF 取自清单。
 
 - 按 [v1 Schema](schema/manifest.schema.json) 和 [时间轴规范](spec/时间轴与文字层规范.md) 校验。画布宽高均为 160 至 4096 的偶数，支持背景色，固定 30 fps，默认最长 180 秒。
 - 每场景一个全画布媒体层。支持图片、视频、覆盖、包含、模糊填充、剪裁、变速、原声增益、关键帧及四种缓动。场景支持硬切和淡化，字幕与贴片一起参与转场。

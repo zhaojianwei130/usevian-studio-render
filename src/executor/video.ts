@@ -1,119 +1,158 @@
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { invalid } from "../manifest/errors.ts";
 import { placement } from "../manifest/geometry.ts";
-import { firstFrame, round, transitionProgress } from "../manifest/timeline.ts";
-import { decoder } from "./decoder.ts";
+import { firstFrame, round } from "../manifest/timeline.ts";
+import { lookup, selectFrames, timestamps } from "./decoder.ts";
 import { graphics } from "./graphics.ts";
-import type { Render } from "./local.ts";
-import type { Job } from "./types.ts";
+import { localInput, type Render } from "./local.ts";
 
-async function openScene(r: Render, index: number) {
-  const { manifest: m, timing, paths, signal } = r;
-  const { width, height, fps, background } = m.canvas;
-  const scene = m.scenes[index]!;
-  const start = timing.starts_ms[index]!;
-  const layer = scene.layers[0]!;
-  if (layer.kind !== "media") throw new Error("需要媒体图层");
-  const asset = m.assets[layer.asset]!;
-  if (asset.type !== "image" && asset.type !== "video") throw new Error("需要图片或视频");
-  const draw = graphics(r, [...scene.captions, ...scene.overlays], start, scene.duration_ms);
-  const raw = { width, height, channels: 3 as const };
-  const image = asset.type === "image" ? await readFile(paths[layer.asset]!, { signal }) : null;
-  if (image && (await sharp(image).metadata()).format === "svg") {
-    invalid(r.references.get(layer.asset)!, "asset_type_mismatch");
+export type Segment = { first: number; end: number; scenes: number[] };
+
+// 在全局帧轴上切半开区间。相邻转场恰好相接时，场景可以没有独占帧。
+export function segments({ manifest: m, timing }: Render) {
+  const result: Segment[] = [];
+  const { fps } = m.canvas;
+  for (const [i, scene] of m.scenes.entries()) {
+    const start = timing.starts_ms[i]!;
+    const first = firstFrame(start, fps);
+    const single = firstFrame(start + scene.transition_in.duration_ms, fps);
+    const end = firstFrame(timing.starts_ms[i + 1] ?? timing.total_ms, fps);
+    if (first < single) result.push({ first, end: single, scenes: [i - 1, i] });
+    if (single < end) result.push({ first: single, end, scenes: [i] });
   }
-  const video = image ? null : await decoder(r, layer, scene.duration_ms);
-  let still: Buffer | undefined;
-  let blurred: Buffer | undefined;
+  return result;
+}
 
-  const media = async (ms: number) => {
-    if (still) return still;
-    const data = await video?.at(ms);
-    const source = () => data ? sharp(data.frame, { raw: data.raw }) : sharp(image!);
-    const box = placement(m.canvas, asset, layer.fit, layer.motion, ms / scene.duration_ms);
-    const x = round(box.left);
-    const y = round(box.top);
-    const w = Math.max(1, round(box.width));
-    const h = Math.max(1, round(box.height));
-    const left = Math.max(0, x);
-    const top = Math.max(0, y);
-    const region = {
-      left: left - x, top: top - y,
-      width: Math.min(width, x + w) - left, height: Math.min(height, y + h) - top,
-    };
-    const front = source().resize(w, h, { fit: "fill" }).extract(region);
-    let frame: Buffer;
-    if (region.width === width && region.height === height && layer.fit !== "blur_fill") {
-      frame = await front.flatten({ background }).raw().toBuffer();
-    } else {
-      if (layer.fit === "blur_fill" && !blurred) {
-        blurred = await source().resize(width, height, { fit: "cover" }).flatten({ background })
-          .blur(0.03 * Math.min(width, height)).linear(0.8).raw().toBuffer();
-      }
-      const base = blurred ? sharp(blurred, { raw }) : sharp({ create: { ...raw, background } });
-      const { data: input, info } = await front.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-      frame = await base.composite([{ input, raw: info, left, top }]).removeAlpha().raw().toBuffer();
-      if (video) blurred = undefined;
+async function picture(r: Render, id: string, file: string) {
+  const input = await readFile(r.paths[id]!, { signal: r.signal });
+  const image = sharp(input);
+  const meta = await image.metadata();
+  if (meta.format === "svg") invalid(r.references.get(id)!, "asset_type_mismatch");
+  // 将不带扩展名的位图统一解码为本作业生成的 PNG，不向额外的解复用器开放素材。
+  await image.png().toFile(file);
+  return { file, opaque: !meta.hasAlpha };
+}
+
+export function videoGraph(r: Render, dir: string) {
+  const { manifest: m, timing } = r;
+  const { fps, width, height, background } = m.canvas;
+  const sprites = graphics(r, dir);
+  const images = new Map<string, ReturnType<typeof picture>>();
+  const videos = new Map<number, ReturnType<typeof timestamps>>();
+
+  return async (part: Segment, signal: AbortSignal) => {
+    const args: string[] = [], filters: string[] = [];
+    const count = part.end - part.first;
+    let inputs = 0;
+    function input(file: string, options: string[]) {
+      args.push(...options, "-threads", "1", "-i", file);
+      return `[${inputs++}:v:0]`;
     }
-    if (image && !layer.motion) still = frame;
-    return frame;
-  }
-  return {
-    end: firstFrame(start + scene.duration_ms, fps),
-    async frame(k: number) {
-      const ms = (k * 1000 - start * fps) / fps;
-      return draw(await media(ms), k);
-    },
-    close: () => video?.close(),
+    const png = (file: string) => input(file, ["-f", "image2", "-pattern_type", "none", "-framerate", String(fps)]);
+    function filter(chain: string) {
+      const label = `[v${filters.length}]`;
+      filters.push(chain + label);
+      return label;
+    }
+    function repeat(source: string) {
+      return filter(`${source}tpad=stop_mode=clone:stop=${count},settb=1/${fps},setpts=N,fps=${fps},trim=end_frame=${count}`);
+    }
+    function solid() {
+      return filter(`color=c=${background}:s=${width}x${height}:r=${fps},format=rgb24,trim=end_frame=${count}${r.onTiming ? ",bench=start" : ""}`);
+    }
+
+    async function draw(base: string, items: Parameters<typeof sprites>[0], start: number) {
+      for await (const { file, left, top, from, to } of sprites(items, start, part.first, part.end)) {
+        signal.throwIfAborted();
+        base = filter(`${base}${png(file)}overlay=x=${left}:y=${top}:format=rgb:enable='between(n,${from},${to})'`);
+      }
+      return base;
+    }
+
+    async function scene(index: number) {
+      const s = m.scenes[index]!;
+      const start = timing.starts_ms[index]!;
+      const layer = s.layers[0]!;
+      if (layer.kind !== "media") throw new Error("需要媒体图层");
+      const { asset: id, fit, motion } = layer;
+      const asset = m.assets[id]!;
+      const ms = Array.from({ length: count }, (_, k) => ((part.first + k) * 1000 - start * fps) / fps);
+      let source: string, opaque: boolean;
+      const before = performance.now();
+      if (asset.type === "image") {
+        if (!images.has(id)) images.set(id, picture(r, id, join(dir, `image-${images.size}.png`)));
+        const image = await images.get(id)!;
+        opaque = image.opaque;
+        source = png(image.file);
+        if (motion && fit !== "blur_fill") source = repeat(source);
+      } else if (asset.type === "video") {
+        if (!videos.has(index)) videos.set(index, timestamps(r.paths[id]!, layer, s.duration_ms, signal));
+        const video = await videos.get(index)!;
+        opaque = video.opaque;
+        source = filter(input(r.paths[id]!, [...localInput, "-noautorotate"]) + selectFrames(video.times, layer, ms, fps));
+      } else throw new Error("需要图片或视频");
+      r.onTiming?.("decode", performance.now() - before);
+      if (r.onTiming) source = filter(source + "bench=start");
+
+      // FFmpeg 7.1 实测白块宽度和左边界：scale(eval=frame) 和 overlay 坐标的 n
+      // 都从 1 开始，前置 trim、tpad、fps 也不变。每段首帧对应 boxes[0]，
+      // 即全局 part.first（含非整帧转场余量），尺寸和位置必须查同一行。
+      const boxes = (motion ? ms : [0]).map(t => placement(m.canvas, asset, fit, motion, t / s.duration_ms));
+      const frame = "n-1";
+      const w = lookup(frame, boxes.map(b => Math.max(1, round(b.width))));
+      const h = lookup(frame, boxes.map(b => Math.max(1, round(b.height))));
+      const scale = `scale=w='${w}':h='${h}':eval=${motion ? "frame" : "init"}:flags=lanczos,setsar=1`;
+      let base: string;
+      if (opaque && fit === "cover" && !motion) {
+        const box = boxes[0]!;
+        base = filter(`${source}${scale},format=rgb24,crop=${width}:${height}:${-round(box.left)}:${-round(box.top)}`);
+      } else {
+        let back: string;
+        if (fit === "blur_fill") {
+          const box = placement(m.canvas, asset, "cover");
+          const sigma = Math.min(width, height) * 0.03;
+          const split = `[bg${index}]`;
+          source = filter(`${source}split${split}`);
+          // 先剔除不会落入画布的源像素。每边留出 Lanczos 核的余量，
+          // 对齐色度采样后仍在完整画布上按指定 σ 模糊。
+          const dx = Math.max(0, Math.floor((-box.left * asset.width / box.width - 4) / 4) * 4);
+          const dy = Math.max(0, Math.floor((-box.top * asset.height / box.height - 4) / 4) * 4);
+          const bw = round(box.width * (asset.width - 2 * dx) / asset.width);
+          const bh = round(box.height * (asset.height - 2 * dy) / asset.height);
+          back = filter(`${split}crop=iw-${2 * dx}:ih-${2 * dy}:${dx}:${dy}:exact=1,` +
+            `scale=${bw}:${bh}:flags=lanczos,setsar=1,format=${opaque ? "gbrp" : "rgba"},crop=${width}:${height}`);
+          if (!opaque) back = filter(`${solid()}${back}overlay=format=rgb:shortest=1`);
+          back = filter(`${back}format=gbrp,gblur=sigma=${sigma}:steps=3,lutrgb=r=val*0.8:g=val*0.8:b=val*0.8,format=rgb24`);
+          if (asset.type === "image" && motion) {
+            source = repeat(source);
+            back = repeat(back);
+          }
+        } else back = solid();
+        const x = lookup(frame, boxes.map(b => round(b.left)));
+        const y = lookup(frame, boxes.map(b => round(b.top)));
+        const front = filter(`${source}${scale},format=rgba`);
+        base = filter(`${back}${front}overlay=x='${x}':y='${y}':format=rgb:shortest=1`);
+      }
+      if (asset.type === "image" && !motion) base = repeat(base);
+      return draw(base, [...s.captions, ...s.overlays], start);
+    }
+
+    let result = await scene(part.scenes[0]!);
+    const next = part.scenes[1];
+    if (next !== undefined) {
+      const b = await scene(next);
+      // 帧号和毫秒都能在 1/(1000×fps) 时基精确表示。用负偏移保留
+      // 首帧距非整帧转场起点的余量，两路在色度抽样之前按 sRGB 淡化。
+      const offset = part.first * 1000 - timing.starts_ms[next]! * fps;
+      const duration = m.scenes[next]!.transition_in.duration_ms;
+      const rgb = (input: string) => filter(input + `format=gbrp,settb=1/${1000 * fps}`);
+      result = filter(`${rgb(result)}${rgb(b)}xfade=transition=fade:duration=${duration}ms:` +
+        `offset=-${Math.round(offset * 1000 / fps)}us,format=rgb24`);
+    }
+    if (m.aigc.visible) result = await draw(result, [m.aigc.visible], 0);
+    filters.push(result + "format=yuv420p" + (r.onTiming ? ",bench=stop" : "") + "[out]");
+    return { args, script: filters.join(";\n") };
   };
-}
-
-// 在 sRGB 通道上直接混合，不能让编码器先对两个场景分别做色度抽样。
-function blend(a: Buffer, b: Buffer, p: number) {
-  const out = Buffer.allocUnsafe(a.length);
-  for (let i = 0; i < out.length; i++) out[i] = Math.round(a[i]! * (1 - p) + b[i]! * p);
-  return out;
-}
-
-export async function* frames(r: Render, progress: Job["onProgress"]) {
-  const { manifest: m, timing, signal } = r;
-  const { fps, width, height } = m.canvas;
-  const badge = graphics(r, m.aigc.visible ? [m.aigc.visible] : [], 0, timing.total_ms);
-  const active = new Map<number, Awaited<ReturnType<typeof openScene>>>();
-  let next = 0;
-  let previous = 0;
-  try {
-    for (let k = 0; k < timing.frames; k++) {
-      signal.throwIfAborted();
-      for (const [i, scene] of active) {
-        if (k >= scene.end) {
-          await scene.close();
-          active.delete(i);
-        }
-      }
-      if (next < m.scenes.length && k === firstFrame(timing.starts_ms[next]!, fps)) {
-        active.set(next, await openScene(r, next));
-        next++;
-      }
-      let output: Buffer | undefined;
-      for (const [i, scene] of active) {
-        const frame = await scene.frame(k);
-        if (!output) output = frame;
-        else {
-          const p = transitionProgress(k, fps, timing.starts_ms[i]!, m.scenes[i]!.transition_in.duration_ms);
-          if (p === null) throw new Error("转场与时间轴不一致");
-          output = blend(output, frame, p);
-        }
-      }
-      const frame = await badge(output!, k);
-      if (frame.length !== width * height * 3) throw new Error("帧尺寸不符");
-      yield frame;
-      const percent = 10 + Math.floor(85 * (k + 1) / timing.frames);
-      if (percent > previous) progress(percent);
-      previous = percent;
-    }
-  } finally {
-    for (const scene of active.values()) await scene.close();
-  }
 }
