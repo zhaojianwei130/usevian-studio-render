@@ -20,7 +20,11 @@ const motion = {
   easing: "ease_in_out_cubic",
 } as const;
 
-async function marker(file: string, h: number, x: number, y: number) {
+const photoPoint = { x: 106, y: 82 };
+const widePoint = { x: 216, y: 100 };
+const clipPoint = (i: number) => ({ x: 54 + 8 * i, y: 144 });
+
+async function marker(file: string, h: number, { x, y }: typeof photoPoint) {
   const square = await sharp({ create: { width: 16, height: 16, channels: 3, background: "white" } }).png().toBuffer();
   await sharp({ create: { width, height: h, channels: 3, background: "black" } })
     .composite([{ input: square, left: x - 8, top: y - 8 }]).removeAlpha().png().toFile(file);
@@ -46,10 +50,10 @@ it.each(["1", "4"])("并发 %s 时按规范逐帧核对静图、模糊填充和�
   const dir = await mkdtemp(join(tmpdir(), "运镜对帧-"));
   try {
     const photo = join(dir, "photo.png"), wide = join(dir, "wide.png"), clip = join(dir, "clip.mp4");
-    await marker(photo, height, 106, 82);
-    await marker(wide, 180, 216, 100);
+    await marker(photo, height, photoPoint);
+    await marker(wide, 180, widePoint);
     // 10 fps 的每帧横坐标唯一，能分辨重复取帧、跳到错误源帧和片尾定格。
-    for (let i = 0; i < 10; i++) await marker(join(dir, `src-${i}.png`), height, 54 + 8 * i, 144);
+    for (let i = 0; i < 10; i++) await marker(join(dir, `src-${i}.png`), height, clipPoint(i));
     await run(ffmpegBin(), ["-v", "error", "-framerate", "10", "-i", join(dir, "src-%d.png"),
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "0", clip]);
 
@@ -88,12 +92,16 @@ it.each(["1", "4"])("并发 %s 时按规范逐帧核对静图、模糊填充和�
         const layer = s.layers[0]!;
         if (layer.kind !== "media") throw new Error("需要媒体图层");
         const asset = m.assets[layer.asset]!;
+        if (asset.type !== "image" && asset.type !== "video") throw new Error("需要图片或视频");
         const box = placement(m.canvas, asset, layer.fit, layer.motion, ms / s.duration_ms);
-        const srcFrame = Math.floor(sourceTime(layer, ms) / 100);
-        const x = round(box.left) + round(box.width) * [106, 216, 54 + 8 * srcFrame][i]! / asset.width;
-        const y = round(box.top) + round(box.height) * [82, 100, 144][i]! / asset.height;
-        const opacity = Math.min(1, i ? ms / 250 : 1, i < 2 ? (s.duration_ms - ms) / 250 : 1);
-        const actual = centroid(frame, i === 1, opacity);
+        const point = asset.type === "video" ? clipPoint(Math.floor(sourceTime(layer, ms) / 100))
+          : layer.asset === "wide" ? widePoint : photoPoint;
+        const x = round(box.left) + round(box.width) * point.x / asset.width;
+        const y = round(box.top) + round(box.height) * point.y / asset.height;
+        const fadeIn = s.transition_in.duration_ms;
+        const fadeOut = m.scenes[i + 1]?.transition_in.duration_ms;
+        const opacity = Math.min(1, fadeIn ? ms / fadeIn : 1, fadeOut ? (s.duration_ms - ms) / fadeOut : 1);
+        const actual = centroid(frame, layer.asset === "wide", opacity);
         const label = `${layer.asset} 第 ${k} 帧，期望 (${x}, ${y})，实测 (${actual.x}, ${actual.y})`;
         expect(Math.max(Math.abs(actual.x - x), Math.abs(actual.y - y)), label).toBeLessThanOrEqual(1);
       }

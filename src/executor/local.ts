@@ -52,7 +52,7 @@ export async function load(job: Job) {
   if ((await realpath(outputDir)) !== join(root, basename(outputDir))) {
     throw new Error("输出目录不得为符号链接");
   }
-  return { ...plan, paths, signal };
+  return { ...plan, paths, signal, onTiming: job.onTiming };
 }
 
 export type Render = Awaited<ReturnType<typeof load>>;
