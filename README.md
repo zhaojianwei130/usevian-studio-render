@@ -105,8 +105,32 @@ COMPOSE_CONCURRENCY=1 X264_PRESET=veryfast node dist/cli/bench-manifest.js
 | 路径 | 内容 |
 | --- | --- |
 | `/progress` | `stage` 为 `download`、`compose` 或 `upload`，另含 `percent`。合成进度最多每两秒一次，失败不重试 |
-| `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
+| `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数、色彩标签与 HDR 标记）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
 | `/failed` | `code`、`message` 和 `retryable`，仅 `download_failed`、`upload_failed`、`timeout`、`internal` 可重试 |
+
+以下是探测一段 PQ 视频的 `/done` 回调示例。
+
+```json
+{
+  "job_id": "job_1", "render_id": "r_1", "kind": "probe", "outputs": {},
+  "probe": {
+    "width": 1920, "height": 1080, "fps": 30, "duration_ms": 2000,
+    "video_codec": "hevc", "audio_codec": "aac", "audio_sample_rate": 48000, "bytes": 2410530,
+    "color": { "primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc", "range": "tv" },
+    "hdr": true
+  },
+  "timings": { "download_ms": 210, "compose_ms": 0, "upload_ms": 0, "total_ms": 262 }
+}
+```
+
+`probe` 作业报告源素材，`compose` 作业报告成片。首个视频流的原色、传输、矩阵、范围取自 ffprobe，缺失或 `unknown` 的字段为 `null`。仅 `smpte2084`（PQ）和 `arib-std-b67`（HLG）令 `hdr` 为 `true`。无视频流时 `color` 为 `null`、`hdr` 为 `false`。清单合成的成片返回以下字段。
+
+```json
+{
+  "color": { "primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "range": "tv" },
+  "hdr": false
+}
+```
 
 验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知失败会再按 1、2、4、8、16 秒间隔重试，接收方需按作业去重。
 
@@ -120,6 +144,8 @@ COMPOSE_CONCURRENCY=1 X264_PRESET=veryfast node dist/cli/bench-manifest.js
 
 - 按 [v1 Schema](schema/manifest.schema.json) 和 [时间轴规范](spec/时间轴与文字层规范.md) 校验。画布宽高均为 160 至 4096 的偶数，支持背景色，固定 30 fps，默认最长 180 秒。
 - 每场景一个全画布媒体层。支持图片、视频、覆盖、包含、模糊填充、剪裁、变速、原声增益、关键帧及四种缓动。场景支持硬切和淡化，字幕与贴片一起参与转场。
+- 合成和淡化使用 8 位 sRGB。位图按内嵌 ICC 转换，缺配置时按 sRGB 读取。视频按流的矩阵、范围、原色和传输标签处理，缺项按 BT.709、有限范围补足。PQ 和 HLG 使用 FFmpeg 的 `zscale` 和 `tonemap` 做 Hable 色调映射，转为 BT.709 SDR。缺少上述滤镜时拒绝 HDR 输入，返回 `unsupported_feature`。
+- 成片采用 H.264 `yuv420p` 和 BT.709 有限范围，码流和 MP4 容器均标明原色、传输、矩阵与范围。JPEG 封面嵌入 sRGB ICC。
 - 字幕、贴片和全局 AIGC 标识使用已转轮廓的 SVG。贴片支持直接出现、淡入、弹出和上滑。提供 AIGC 元数据时，MP4 的 `comment` 写入该对象的 JSON。
 - 支持配音、音效和带循环、淡出、配音闪避的音乐。按指定响度和 CRF 输出 H.264 视频与 48 kHz AAC 音频，纯静音也保留完整音轨。
 - 封面按 `extras.cover_at_ms` 时刻所在帧生成质量 85 的 JPEG，超过末尾时取最后一帧。字段为 `null` 时取成片中点与 1 秒中较早者。忽略 `srt` 和 `jianying`，由 Studio 生成。

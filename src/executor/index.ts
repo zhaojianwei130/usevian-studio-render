@@ -22,6 +22,7 @@ async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part:
     ...args, "-filter_complex_threads", "1", "-filter_complex_script", file + ".txt", "-map", "[out]",
     "-r", String(fps), "-fps_mode", "cfr", "-frames:v", String(part.end - part.first),
     "-c:v", "libx264", "-threads", "2", "-preset", process.env.X264_PRESET || "veryfast", "-crf", String(m.output.video.crf),
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
     // 30 fps 在段内每帧恰好 100 个时基单位。即使 199 段各自按微秒取整，
     // concat 的累计误差仍小于半个单位，拼接后时间戳可精确还原。
     "-pix_fmt", "yuv420p", "-video_track_timescale", "3000", "-movie_timescale", "48000", file,
@@ -93,7 +94,7 @@ async function mux(r: Render, list: string, audio: string, file: string, audible
     "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:v", "copy",
     "-af", filter.join(","), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movie_timescale", "48000",
     ...(m.aigc.metadata ? ["-metadata", "comment=" + JSON.stringify(m.aigc.metadata)] : []),
-    "-movflags", "+faststart", file,
+    "-movflags", "+faststart+write_colr", file,
   ], { signal });
 }
 
@@ -104,10 +105,10 @@ async function cover(r: Render, video: string, file: string) {
   const k = ms === null ? Math.min(fps, Math.floor(timing.frames / 2))
     : Math.min(timing.frames - 1, Math.floor(ms * fps / 1000));
   const { stdout } = await run(ffmpeg(), [
-    ...quiet, "-i", video, "-vf", `select=eq(n\\,${k})`, "-frames:v", "1",
+    ...quiet, "-i", video, "-vf", `select=eq(n\\,${k}),scale=in_color_matrix=bt709:in_range=tv`, "-frames:v", "1",
     "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
   ], { signal, encoding: "buffer", maxBuffer: width * height * 3 });
-  await sharp(stdout, { raw: { width, height, channels: 3 } }).jpeg({ quality: 85 }).toFile(file);
+  await sharp(stdout, { raw: { width, height, channels: 3 } }).withIccProfile("srgb").jpeg({ quality: 85 }).toFile(file);
 }
 
 async function compose(job: Job) {

@@ -110,7 +110,10 @@ it("真实执行器经作业服务出片，上传的成片与回调摘要一致�
     expect(body.outputs.video.bytes).toBe(video.length);
     expect(uploads["/out/cover.jpg"]!.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     // 规范：两场景 1000 + 1000、淡化 400 → T = 1600 毫秒，N = 48 帧
-    expect(body.probe).toMatchObject({ width: 360, height: 640, fps: 30, duration_ms: 1600, audio_sample_rate: 48000 });
+    expect(body.probe).toMatchObject({
+      width: 360, height: 640, fps: 30, duration_ms: 1600, audio_sample_rate: 48000,
+      color: { primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "tv" }, hdr: false,
+    });
 
     await writeFile(join(dir, "uploaded.mp4"), video);
     const { stdout } = await run(ffprobeBin(), [
