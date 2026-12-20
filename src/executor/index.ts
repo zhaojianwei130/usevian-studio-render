@@ -12,13 +12,34 @@ import { videoGraph, segments, type Segment } from "./video.ts";
 
 const run = promisify(execFile);
 
-async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part: Segment, file: string) {
+// 基准采集器需要区分没有日志、读数全回绕和有效的零。普通毫秒回调不接收回绕值。
+export function parseBenchmarkAll(stderr: string, onTiming: Job["onTiming"], onBenchmark?: Job["onBenchmark"]) {
+  // 只读 real 前的完整字段，避免误取 user、sys 或其他数值的尾数。
+  const rows = /(?:^|[ \t])(-?\d+)[ \t]+real[ \t]+(decode|encode|flush)_video\b/gm;
+  for (const [, raw, step] of stderr.matchAll(rows)) {
+    const stage = step === "decode" ? "decode" : "encode";
+    const us = BigInt(raw!);
+    if (us > Number.MAX_SAFE_INTEGER || us < Number.MIN_SAFE_INTEGER) {
+      // 毫秒回调无法表示回绕，未提供基准回调时直接跳过这一行。
+      onBenchmark?.(stage, null);
+      continue;
+    }
+    // 有效行先给出精确微秒，再同步通知毫秒观察者。负数只走原有的毫秒校验。
+    if (us >= 0n) onBenchmark?.(stage, us);
+    onTiming?.(stage, Number(us) / 1000);
+  }
+}
+
+type TimedRender = Render & Pick<Job, "onBenchmark">;
+
+async function encodePart(r: TimedRender, graph: ReturnType<typeof videoGraph>, part: Segment, file: string) {
   const { manifest: m, signal } = r;
   const { fps } = m.canvas;
   const { args, script } = await graph(part, signal);
   await writeFile(file + ".txt", script, { signal });
+  const benchmark = r.onTiming || r.onBenchmark;
   const { stderr } = await run(ffmpeg(), [
-    ...quiet, ...(r.onTiming ? ["-loglevel", "info", "-nostats", "-benchmark_all"] : []),
+    ...quiet, ...(benchmark ? ["-loglevel", "info", "-nostats", "-benchmark_all"] : []),
     ...args, "-filter_complex_threads", "1", "-filter_complex_script", file + ".txt", "-map", "[out]",
     "-r", String(fps), "-fps_mode", "cfr", "-frames:v", String(part.end - part.first),
     "-c:v", "libx264", "-threads", "2", "-preset", process.env.X264_PRESET || "veryfast", "-crf", String(m.output.video.crf),
@@ -27,18 +48,16 @@ async function encodePart(r: Render, graph: ReturnType<typeof videoGraph>, part:
     // concat 的累计误差仍小于半个单位，拼接后时间戳可精确还原。
     "-pix_fmt", "yuv420p", "-video_track_timescale", "3000", "-movie_timescale", "48000", file,
   ], { signal, maxBuffer: 32 * 1024 * 1024 });
+  // benchmark_all 的 real 以微秒计，bench 滤镜以秒计。流水线与并行段的耗时可以重叠。
+  if (benchmark) parseBenchmarkAll(stderr, r.onTiming, r.onBenchmark);
   if (r.onTiming) {
-    // benchmark_all 的 real 以微秒计，bench 滤镜以秒计。流水线与并行段的耗时可以重叠。
-    for (const [, us, step] of stderr.matchAll(/(\d+) real (decode|encode|flush)_video/g)) {
-      r.onTiming(step === "decode" ? "decode" : "encode", Number(us) / 1000);
-    }
     for (const [, seconds] of stderr.matchAll(/\] t:([\d.]+) avg:/g)) {
       r.onTiming("compose", Number(seconds) * 1000);
     }
   }
 }
 
-async function renderParts(r: Render, dir: string, progress: Job["onProgress"]) {
+async function renderParts(r: TimedRender, dir: string, progress: Job["onProgress"]) {
   const limit = Number(process.env.COMPOSE_CONCURRENCY ?? Math.max(1, cpus().length));
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("并发数必须是正整数");
   const parts = segments(r).map((part, i) => ({ ...part, name: `part-${i}.mp4` }));
@@ -126,7 +145,7 @@ async function compose(job: Job) {
     const audible = await mixAudio(r, audio);
     r.onTiming?.("mix", performance.now() - start);
     job.onProgress(10);
-    const list = await renderParts(r, dir, job.onProgress);
+    const list = await renderParts({ ...r, onBenchmark: job.onBenchmark }, dir, job.onProgress);
     start = performance.now();
     await mux(r, list, audio, mp4, audible);
     r.onTiming?.("encode", performance.now() - start);

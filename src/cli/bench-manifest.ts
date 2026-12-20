@@ -90,6 +90,7 @@ async function bench(seconds: number) {
       ({ video } = await composeExecutor.run({
         ...input, outputDir: join(dir, "out"), signal, onProgress() {},
         onTiming: timings.onTiming,
+        onBenchmark: timings.onBenchmark,
       }));
       elapsedMs = Math.round(performance.now() - start);
     } finally {

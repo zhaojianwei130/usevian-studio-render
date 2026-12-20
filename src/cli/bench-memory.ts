@@ -44,17 +44,21 @@ function exited(error: unknown) {
 }
 
 // children 按创建子进程的线程分列，RSS 则按进程只算一次。
-export async function linuxTree(root: number, proc = "/proc"): Promise<Snapshot> {
+export async function linuxTree(root: number, proc = "/proc", skipped = new Set<number>()): Promise<Snapshot> {
   const tree: Snapshot = new Map();
   const pending = new Set([root]);
   for (const pid of pending) {
     const dir = `${proc}/${pid}`;
     try {
       const status = await readFile(dir + "/status", "utf8");
-      const rss = status.match(/^VmRSS:\s+(\d+) kB/m);
-      const name = status.match(/^Name:\s+(.+)$/m);
-      if (!rss && /^State:\s+[ZX]/m.test(status)) continue;
-      if (!rss || !name) throw new Error("无法读取进程 RSS 或名称");
+      const rss = status.match(/^VmRSS:[ \t]+(\d+) kB/m);
+      const name = status.match(/^Name:[ \t]+(\S.*)$/m);
+      // 内核可能在状态变成 Z 之前释放地址空间，不能依赖 State 判断退出。
+      if (!rss || !name) {
+        if (pid === root) throw new Error("无法读取进程 RSS 或名称");
+        skipped.add(pid);
+        continue;
+      }
       tree.set(pid, { rss: Number(rss[1]), name: name[1]! });
       const threads = await readdir(dir + "/task");
       await Promise.all(threads.map(async tid => {
@@ -69,6 +73,7 @@ export async function linuxTree(root: number, proc = "/proc"): Promise<Snapshot>
     } catch (error) {
       if (!exited(error) || pid === root) throw error;
       tree.delete(pid);
+      skipped.add(pid);
     }
   }
   return tree;
@@ -101,18 +106,23 @@ export function memoryPeaks(binary: string) {
   };
 }
 
-export function sampleMemory(binary: string, warnings: string[]) {
+function readTree(skipped: Set<number>) {
+  if (process.platform === "linux") return linuxTree(process.pid, "/proc", skipped);
+  if (process.platform === "darwin") return macTree();
+  throw new Error("当前平台不支持进程树采样");
+}
+
+export function sampleMemory(binary: string, warnings: string[], read = readTree) {
   const peaks = memoryPeaks(binary);
-  const read = process.platform === "linux" ? () => linuxTree(process.pid)
-    : process.platform === "darwin" ? macTree : undefined;
+  // 同一进程可能在连续多次采样时仍未被回收，每轮只按 PID 计一次。
+  const skipped = new Set<number>();
   let active: Promise<void> | undefined;
   const timer = setInterval(tick, 100);
   function tick() {
     if (active) return;
     active = (async () => {
       try {
-        if (!read) throw new Error("当前平台不支持进程树采样");
-        peaks.record(await read());
+        peaks.record(await read(skipped));
       } catch (error) {
         clearInterval(timer);
         warnings.push(`内存采样停止：${(error as Error).message}`);
@@ -125,6 +135,7 @@ export function sampleMemory(binary: string, warnings: string[]) {
   return async () => {
     clearInterval(timer);
     await active;
+    if (skipped.size) warnings.push(`内存采样跳过 ${skipped.size} 个退出中的子进程`);
     return peaks.result();
   };
 }
