@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { shown } from "../manifest/timeline.ts";
+import { playback } from "./layers.ts";
 import { ffmpeg, localInput, probe, quiet, type Render } from "./local.ts";
 
 const run = promisify(execFile);
@@ -73,19 +74,22 @@ export async function mixAudio({ manifest: m, timing, paths, signal }: Render, f
   }
 
   for (const [index, scene] of m.scenes.entries()) {
-    const layer = scene.layers[0]!;
-    if (layer.kind !== "media" || layer.volume_db === null || m.assets[layer.asset]!.type !== "video") continue;
-    const path = paths[layer.asset]!;
-    const audio = await probe(path, ["-select_streams", "a:0", "-show_entries", "stream=index"], signal);
-    if (!audio.streams.length) continue;
     const duration = scene.duration_ms * 48;
-    const length = Math.min(duration, shown(layer) * 48);
-    const pcm = await decode(path, signal, length, layer.in_ms * 48, layer.speed);
     const incoming = scene.transition_in.duration_ms * 48;
     const outgoing = (m.scenes[index + 1]?.transition_in.duration_ms ?? 0) * 48;
-    const level = gain(layer.volume_db);
-    add(pcm, timing.starts_ms[index]! * 48, pcm.length / 2, i =>
-      level * Math.min(1, incoming ? i / incoming : 1, outgoing ? (duration - i) / outgoing : 1));
+    for (const item of scene.layers) {
+      const layer = playback(item);
+      if (layer.volume_db === null || m.assets[layer.asset]!.type !== "video") continue;
+      const path = paths[layer.asset]!;
+      const audio = await probe(path, ["-select_streams", "a:0", "-show_entries", "stream=index"], signal);
+      if (!audio.streams.length) continue;
+      const length = Math.min(duration, shown(layer) * 48);
+      if (!length) continue;
+      const pcm = await decode(path, signal, length, layer.in_ms * 48, layer.speed);
+      const level = gain(layer.volume_db);
+      add(pcm, timing.starts_ms[index]! * 48, pcm.length / 2, i =>
+        level * Math.min(1, incoming ? i / incoming : 1, outgoing ? (duration - i) / outgoing : 1));
+    }
   }
   await writeFile(file, Buffer.from(mix.buffer), { signal, flag: "wx" });
   return mix.some(sample => sample !== 0);

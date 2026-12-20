@@ -150,10 +150,12 @@ COMPOSE_CONCURRENCY=4 node dist/cli/bench-manifest.js --seconds 60
 执行器按全局帧号切分场景独占段和相邻淡化段，先分段编码，再用 concat 复制视频流并统一封装音轨。`COMPOSE_CONCURRENCY` 是单作业同时处理的最大分段数，默认为 `os.cpus().length`，可设为正整数。容器中可按 CPU 和内存配额调低该值。`X264_PRESET` 默认为 `veryfast`，只调整 x264 编码预设，分辨率、帧率和 CRF 取自清单。
 
 - 按 [v1 Schema](schema/manifest.schema.json) 和 [时间轴规范](spec/时间轴与文字层规范.md) 校验。画布宽高均为 160 至 4096 的偶数，支持背景色，固定 30 fps，默认最长 180 秒。
-- 每场景一个全画布媒体层。支持图片、视频、覆盖、包含、模糊填充、剪裁、变速、原声增益、关键帧及四种缓动。场景支持硬切和淡化，字幕与贴片一起参与转场。
+- 每场景支持 1 至 8 个图层，按 `layers[]` 从下到上合成。每层的 `rect` 按四条边分别取整，内容裁到矩形内。包含模式的留白透出下层，未覆盖处显示画布背景色。字幕、贴片依次叠在所有图层上，整个场景参与硬切或淡化，全局 AIGC 标识最后叠加。
+- 媒体层支持图片、视频、覆盖、包含、模糊填充、剪裁、变速、关键帧及四种缓动。数字人层使用视频，支持覆盖、包含以及 `none`、`circle`（内切椭圆）、`rounded`（短边的 8% 为半径）遮罩，固定原速且无运镜。所有视频层按各自的 `volume_db` 混入原声，`null` 静音，淡化时原声线性交叉。
 - 合成和淡化使用 8 位 sRGB。位图按内嵌 ICC 转换，缺配置时按 sRGB 读取。视频按流的矩阵、范围、原色和传输标签处理，缺项按 BT.709、有限范围补足。PQ 和 HLG 使用 FFmpeg 的 `zscale` 和 `tonemap` 做 Hable 色调映射，转为 BT.709 SDR。缺少上述滤镜时拒绝 HDR 输入，返回 `unsupported_feature`。
 - 成片采用 H.264 `yuv420p` 和 BT.709 有限范围，码流和 MP4 容器均标明原色、传输、矩阵与范围。JPEG 封面嵌入 sRGB ICC。
 - 字幕、贴片和全局 AIGC 标识使用已转轮廓的 SVG。贴片支持直接出现、淡入、弹出和上滑。提供 AIGC 元数据时，MP4 的 `comment` 写入该对象的 JSON。
 - 支持配音、音效和带循环、淡出、配音闪避的音乐。按指定响度和 CRF 输出 H.264 视频与 48 kHz AAC 音频，纯静音也保留完整音轨。
 - 封面按 `extras.cover_at_ms` 时刻所在帧生成质量 85 的 JPEG，超过末尾时取最后一帧。字段为 `null` 时取成片中点与 1 秒中较早者。忽略 `srt` 和 `jianying`，由 Studio 生成。
-- 清单错误抛出 `invalid_manifest`，消息包含首条错误码和字段路径。数字人、空图层、多个媒体层、非全屏媒体层及 `slide_left`、`slide_up`、`zoom`、`wipe` 转场返回 `unsupported_feature`。可调用 `validateManifest` 获取字幕或贴片被截断、丢弃和不可见的警告。
+- 清单错误抛出 `invalid_manifest`，消息包含首条错误码和字段路径。非空 `chroma`、空图层数组及 `slide_left`、`slide_up`、`zoom`、`wipe` 转场返回 `unsupported_feature`。预检和获取文字警告可调用 [`validateComposition`](src/executor/layers.ts)。原 `validateManifest` 的能力检查仍限单个全画布媒体层。
+- 构建后运行 `node dist/cli/bench-pip.js` 生成并探测 15 秒画中画成片。加 `--seconds 30 --compare` 可在相同素材上依次测量单层和增加椭圆数字人层的耗时。基准结束后自动清理临时目录。
