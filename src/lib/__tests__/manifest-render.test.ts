@@ -164,12 +164,12 @@ it("配音重叠时闪避不叠加，前后各过渡 150 毫秒", () => {
   expect([0, 125, 200, 350, 500, 575, 650].map(ms => samples[ms * 48])).toEqual([0, 0.5, 1, 1, 1, 0.5, 0]);
 });
 
-it("中止和无效清单均在合成前返回可识别错误", async () => {
+it("中止和无效清单均在合成前返回可识别错误，修正后可执行缩放转场", async () => {
   await expect(execute(fixture(), AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
   const m = fixture();
   m.scenes[0]!.transition_in.type = "fade";
   await expect(execute(m)).rejects.toMatchObject({ code: "invalid_manifest", message: expect.stringContaining("first_scene_transition") });
   m.scenes[0]!.transition_in.type = "none";
   m.scenes[1]!.transition_in.type = "zoom";
-  await expect(execute(m)).rejects.toMatchObject({ code: "unsupported_feature", message: expect.stringContaining("scenes[1].transition_in.type") });
+  await expect(execute(m)).resolves.toMatchObject({ video: join(dir, "out", "video.mp4") });
 });

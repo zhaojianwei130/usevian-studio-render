@@ -184,18 +184,55 @@ export function videoGraph(r: Render, dir: string) {
       return draw(base ?? solid(), [...s.captions, ...s.overlays], start);
     }
 
-    let result = await scene(part.scenes[0]!);
-    const next = part.scenes[1];
-    if (next !== undefined) {
-      const b = await scene(next);
+    function transition(a: string, b: string, next: number) {
+      const { type, duration_ms: duration } = m.scenes[next]!.transition_in;
+      const offset = part.first * 1000 - timing.starts_ms[next]! * fps;
+      const total = duration * fps;
+      // FFmpeg 7.1 实测 crop 的 n 从 0 起，scale 和 overlay 从 1 起。
+      // 按全局帧时间查表，避免把非整帧起点的首帧进度重置为零。
+      const positions = (coordinate: (elapsed: number) => number, frame = "n-1") =>
+        lookup(frame, Array.from({ length: count }, (_, k) => coordinate(offset + k * 1000)));
+
+      if (type === "slide_left" || type === "slide_up") {
+        // 320×180、200ms 时，内置 slideleft 在 p=1/6 分界为 266，规范为 267，
+        // slideup 在 p=1/3 为 119，规范为 120。两幅画面共用同一条取整后的边。
+        const horizontal = type === "slide_left";
+        const size = horizontal ? width : height;
+        const shift = positions(t => -round(-t * size / total), "n");
+        const crop = horizontal ? `'${shift}':0` : `0:'${shift}'`;
+        const rgb = (input: string) => filter(input + "format=rgb24");
+        return filter(`${rgb(a)}${rgb(b)}${horizontal ? "hstack" : "vstack"},crop=${width}:${height}:${crop}`);
+      }
+      if (type === "wipe") {
+        // wiperight 在 p=0 就显示第 0 列。严格按 x < pW 保留 B 的前 ceil(pW) 列：
+        // 先向右移出画布裁掉其余列，再反向等距移回，保证取样坐标不变。
+        const shift = positions(t => width - Math.ceil(t * width / total));
+        const clipped = filter(`${solid()}${b}overlay=x='${shift}':format=rgb:shortest=1`);
+        return filter(`${a}${clipped}overlay=x='-(${shift})':format=rgb:shortest=1`);
+      }
+      if (type === "zoom") {
+        // 以中心放大后每侧外扩 (1-p) / 10 倍边长，按规范第 6 节分别取整两条边。
+        function axis(size: number) {
+          const margin = (t: number) => (total - t) * size / (10 * total);
+          return {
+            origin: positions(t => round(-margin(t))),
+            length: positions(t => round(size + margin(t)) - round(-margin(t))),
+          };
+        }
+        const x = axis(width), y = axis(height);
+        const scaled = filter(`${b}scale=w='${x.length}':h='${y.length}':eval=frame:flags=lanczos,setsar=1,format=rgba`);
+        b = filter(`${solid()}${scaled}overlay=x='${x.origin}':y='${y.origin}':format=rgb:shortest=1`);
+      }
       // 帧号和毫秒都能在 1/(1000×fps) 时基精确表示。用负偏移保留
       // 首帧距非整帧转场起点的余量，两路在色度抽样之前按 sRGB 淡化。
-      const offset = part.first * 1000 - timing.starts_ms[next]! * fps;
-      const duration = m.scenes[next]!.transition_in.duration_ms;
       const rgb = (input: string) => filter(input + `format=gbrp,settb=1/${1000 * fps}`);
-      result = filter(`${rgb(result)}${rgb(b)}xfade=transition=fade:duration=${duration}ms:` +
+      return filter(`${rgb(a)}${rgb(b)}xfade=transition=fade:duration=${duration}ms:` +
         `offset=-${Math.round(offset * 1000 / fps)}us,format=rgb24`);
     }
+
+    let result = await scene(part.scenes[0]!);
+    const next = part.scenes[1];
+    if (next !== undefined) result = transition(result, await scene(next), next);
     if (m.aigc.visible) result = await draw(result, [m.aigc.visible], 0);
     // 编码器的色彩选项只写标签，像素必须在色度抽样时按相同的矩阵与范围转换。
     // 7.1 的 libx264 实测仅给输出参数时原色和传输仍为 unknown，需同步标记滤镜输出帧。

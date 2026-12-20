@@ -211,7 +211,7 @@ it("440 Hz 数字人原声按增益与底层相加，转场交叉，定格后静
   expect(Number(report.match(/True peak:\s+Peak:\s+(-?[\d.]+) dBFS/)?.[1])).toBeLessThanOrEqual(-1.5);
 });
 
-it("非空色键明确拒绝，原清单的语义错误和后续场景的未支持转场也不能漏检", async () => {
+it("拒绝非空色键和无效剪裁，修正后允许后续场景擦除转场", async () => {
   const m = fixture(320, 240);
   const layer = avatar({ chroma: { color: "#00ff00", similarity: 0.3, blend: 0.1 } });
   m.scenes[0]!.layers.push(layer);
@@ -221,5 +221,5 @@ it("非空色键明确拒绝，原清单的语义错误和后续场景的未支�
   layer.out_ms--;
   layer.chroma = null;
   m.scenes[1]!.transition_in.type = "wipe";
-  expect(() => validateComposition(m)).toThrow("unsupported_feature @ scenes[1].transition_in.type");
+  expect(validateComposition(m).manifest.scenes[1]!.transition_in.type).toBe("wipe");
 });

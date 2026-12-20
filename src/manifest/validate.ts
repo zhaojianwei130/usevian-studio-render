@@ -52,7 +52,6 @@ export function validateManifest(value: unknown, maxMs = 180_000) {
   // 优先报告无效清单，只有完整通过语义检查的清单才做能力判断。
   for (const [i, s] of scenes.entries()) {
     const path = `scenes[${i}]`;
-    if (!["none", "fade"].includes(s.transition_in.type)) invalid(path + ".transition_in.type", "unsupported_feature");
     if (!s.layers.length) invalid(path + ".layers", "unsupported_feature");
     for (const [j, l] of s.layers.entries()) {
       if (l.kind === "avatar" && l.chroma !== null) {
