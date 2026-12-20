@@ -7,9 +7,11 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { composeExecutor } from "../../executor/index.ts";
+import { load } from "../../executor/local.ts";
 import { masks } from "../../executor/masks.ts";
 import { validateComposition } from "../../executor/layers.ts";
 import type { Manifest, Scene } from "../../manifest/schema.ts";
+import { validateManifest } from "../../manifest/validate.ts";
 import { ffmpegBin, ffprobeBin } from "../ffmpeg-path.ts";
 import { fixture, full, scene } from "./manifest-fixtures.ts";
 
@@ -69,6 +71,28 @@ const red = [255, 0, 0], blue = [0, 0, 255], white = [255, 255, 255];
 function near(actual: number[], expected: number[]) {
   expected.forEach((v, i) => expect(Math.abs(actual[i]! - v), String(actual)).toBeLessThanOrEqual(8));
 }
+
+it("多图层预检与执行器加载得到相同的时间轴和首次引用路径", async () => {
+  const m = fixture();
+  m.scenes[0]!.layers.push(avatar({ asset: "silent" }));
+  m.scenes[0]!.captions.push({ svg: "mark", start_ms: 0, end_ms: 600, rect: full });
+  m.scenes[1]!.layers.push(avatar({ asset: "silent" }));
+  const manifestPath = join(dir, "plan.json");
+  await writeFile(manifestPath, JSON.stringify(m));
+  const plan = validateManifest(m);
+  const loaded = await load({
+    manifestPath, assetPaths: paths, outputDir: join(dir, "out"), signal: new AbortController().signal, onProgress() {},
+  });
+  expect(plan.timing.starts_ms).toEqual([0, 600]);
+  expect([...plan.references]).toEqual([
+    ["red", "scenes[0].layers[0].asset"],
+    ["silent", "scenes[0].layers[1].asset"],
+    ["mark", "scenes[0].captions[0].svg"],
+    ["blue", "scenes[1].layers[0].asset"],
+  ]);
+  expect(loaded.timing).toEqual(plan.timing);
+  expect([...loaded.references]).toEqual([...plan.references]);
+});
 
 it("画中画按边取整，椭圆外透出红色底图，四个极点误差不超过一个像素", async () => {
   const m = fixture(642, 482);
