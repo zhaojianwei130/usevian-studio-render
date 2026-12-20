@@ -17,6 +17,7 @@ import { fixture } from "./manifest-fixtures.ts";
 
 const run = promisify(execFile);
 const token = "e2e-only-callback-token".repeat(2);
+const metadata = { provider: "服务方", content_id: "id1", label: "人工智能生成" };
 const files: Record<string, Buffer> = {};
 const uploads: Record<string, Buffer> = {};
 const callbacks: { path: string; body: Buffer; ts: string; sig: string }[] = [];
@@ -56,6 +57,7 @@ beforeAll(async () => {
   files["/red"] = await readFile(join(dir, "red.png"));
   files["/blue"] = await readFile(join(dir, "blue.mp4"));
   const manifest = fixture(360, 640);
+  manifest.aigc.metadata = metadata;
   manifest.assets = { red: manifest.assets.red!, blue: manifest.assets.blue! };
   files["/manifest"] = Buffer.from(JSON.stringify(manifest));
   receiver.listen(0, "127.0.0.1");
@@ -111,6 +113,7 @@ it("真实执行器经作业服务出片，上传的成片与回调摘要一致�
     expect(uploads["/out/cover.jpg"]!.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     // 规范：两场景 1000 + 1000、淡化 400 → T = 1600 毫秒，N = 48 帧
     expect(body.probe).toMatchObject({
+      comment: JSON.stringify(metadata),
       width: 360, height: 640, fps: 30, duration_ms: 1600, audio_sample_rate: 48000,
       color: { primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "tv" }, hdr: false,
     });

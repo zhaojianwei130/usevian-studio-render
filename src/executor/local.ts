@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
+import { JobError } from "../jobs/protocol.ts";
 import { ffmpegBin, ffprobeBin } from "../lib/ffmpeg-path.ts";
 import { invalid } from "../manifest/errors.ts";
 import { validateManifest } from "../manifest/validate.ts";
+import { colorFields, streamColor, type ColorTags } from "./color.ts";
 import type { Job } from "./types.ts";
 
 const run = promisify(execFile);
@@ -16,11 +18,72 @@ export const localInput = [
   "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpeg,mpegts,ogg,flac,mp3,wav,aac,aiff,opus,h264,hevc",
 ];
 
-export async function probe(path: string, args: string[], signal: AbortSignal) {
+// 回调还需要识别独立图片，保持原作业探测的格式白名单，不放宽渲染输入限制。
+const callbackInput = [
+  "-protocol_whitelist", "file", "-format_whitelist",
+  "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpeg,mpegts,ogg,wav,mp3,aac,flac,png_pipe,jpeg_pipe,webp_pipe,gif",
+];
+
+async function readProbe(path: string, args: string[], signal: AbortSignal, input: string[], maxBuffer: number) {
   const { stdout } = await run(ffprobeBin(), [
-    "-v", "error", ...localInput, ...args, "-of", "json", path,
-  ], { signal, maxBuffer: 32 * 1024 * 1024 });
+    "-v", "error", ...input, ...args, "-of", "json", path,
+  ], { signal, maxBuffer });
   return JSON.parse(stdout);
+}
+
+export function probe(path: string, args: string[], signal: AbortSignal) {
+  return readProbe(path, args, signal, localInput, 32 * 1024 * 1024);
+}
+
+interface Stream extends ColorTags {
+  codec_type: string;
+  codec_name?: string;
+  width?: number;
+  height?: number;
+  avg_frame_rate?: string;
+  r_frame_rate?: string;
+  sample_rate?: string;
+}
+
+function rate(value?: string) {
+  const [num, den = "1"] = (value ?? "").split("/");
+  const fps = Number(num) / Number(den);
+  return Number.isFinite(fps) && fps > 0 ? fps : 0;
+}
+
+function callbackComment(tags?: Record<string, string>) {
+  const value = Object.entries(tags ?? {}).find(([key]) => key.toLowerCase() === "comment")?.[1];
+  if (value === undefined) return null;
+  const limit = 64 * 1024;
+  if (Buffer.byteLength(value) <= limit) return value;
+  // Buffer.write 只写完整的 UTF-8 字符，避免在边界处引入替换字符。
+  const prefix = Buffer.alloc(limit);
+  const written = prefix.write(value);
+  return prefix.toString("utf8", 0, written);
+}
+
+export async function probeForCallback(path: string, signal: AbortSignal) {
+  try {
+    const info: { streams?: Stream[]; format?: { duration?: string; tags?: Record<string, string> } } =
+      await readProbe(path, ["-show_entries",
+        "format=duration:format_tags=comment:stream=codec_type,codec_name,width,height," +
+        "avg_frame_rate,r_frame_rate,sample_rate," + colorFields,
+      ], signal, callbackInput, 4 * 1024 * 1024);
+    const video = info.streams?.find(s => s.codec_type === "video");
+    const audio = info.streams?.find(s => s.codec_type === "audio");
+    if (!video && !audio) throw new JobError("compose_failed");
+    return {
+      ...streamColor(video),
+      comment: callbackComment(info.format?.tags),
+      width: video?.width ?? 0, height: video?.height ?? 0,
+      fps: rate(video?.avg_frame_rate) || rate(video?.r_frame_rate),
+      duration_ms: Math.round(Number(info.format?.duration) * 1000) || 0,
+      video_codec: video?.codec_name ?? null, audio_codec: audio?.codec_name ?? null,
+      audio_sample_rate: Number(audio?.sample_rate) || null, bytes: (await stat(path)).size,
+    };
+  } catch {
+    throw new JobError("compose_failed");
+  }
 }
 
 export async function load(job: Job) {

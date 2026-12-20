@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { probeForCallback } from "../../executor/local.ts";
 import { transcode } from "../../executor/transcode.ts";
 import { probe } from "../../jobs/probe.ts";
 import { parseJob, type TranscodeOptions } from "../../jobs/protocol.ts";
@@ -176,6 +177,7 @@ it("按截短后的实际时长重编两遍，保留原始标识，丢弃其他�
   for (const path of [initial.video, video]) {
     const { format, streams } = await media(path);
     expect(format.tags.comment).toBe(comment);
+    expect((await probeForCallback(path, signal)).comment).toBe(comment);
     for (const key of ["title", "creation_time", "encoder"]) expect(format.tags).not.toHaveProperty(key);
     expect(streams[1].tags.handler_name).not.toBe("原始音轨");
     expect(streams[0]).toMatchObject({ nb_frames: "48", avg_frame_rate: "24/1" });
@@ -198,6 +200,8 @@ it("无时长的流式封装仍按要求截短并保留大写的 COMMENT 标签�
   await run(ffmpegBin(), [
     "-v", "error", "-i", movie, "-c", "copy", "-f", "matroska", "-live", "1", live,
   ]);
+  expect((await media(live)).format.tags.COMMENT).toBe(comment);
+  expect((await probeForCallback(live, signal)).comment).toBe(comment);
   const { video } = await transcode(await workdir(live), { ...options, trim_ms: 1000 }, false, signal);
   expect((await probe(video, signal)).duration_ms).toBe(1000);
   expect((await media(video)).format.tags.comment).toBe(comment);

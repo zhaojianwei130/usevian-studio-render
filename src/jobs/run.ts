@@ -1,9 +1,9 @@
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { probeForCallback } from "../executor/local.ts";
 import { transcode } from "../executor/transcode.ts";
 import { callback } from "./callback.ts";
 import { compose } from "./executor.ts";
-import { probe } from "./probe.ts";
 import { JobError, type Job } from "./protocol.ts";
 import { download, outputFile, upload } from "./transfer.ts";
 
@@ -36,7 +36,7 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   const outputs: Record<string, { bytes: number; sha256: string }> = {};
   const timings = { download_ms: downloaded - start, compose_ms: 0, upload_ms: 0, total_ms: 0 };
   if (job.kind === "probe") {
-    const metadata = await probe(Object.values(assetPaths)[0]!, signal);
+    const metadata = await probeForCallback(Object.values(assetPaths)[0]!, signal);
     timings.total_ms = now() - start;
     return { kind: job.kind, outputs, probe: metadata, timings };
   }
@@ -55,7 +55,7 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   signal.throwIfAborted();
   const video = await outputFile(outputDir, result.video);
   const cover = result.cover && job.output_urls.cover ? await outputFile(outputDir, result.cover) : null;
-  const metadata = await probe(video.path, signal);
+  const metadata = await probeForCallback(video.path, signal);
   const composed = now();
   progress("upload");
   outputs.video = await upload(job.output_urls.video, video, "video/mp4", signal);
