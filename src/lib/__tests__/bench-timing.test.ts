@@ -30,7 +30,7 @@ bench: 1 user 0 sys 18446744073709551615 real flush_video 0.0
   };
 });
 
-it("固定日志重现 real 微秒回绕，后续封装计时不会覆盖编码告警", async () => {
+it("跳过一行回绕的刷新计时，保留有效编码和封装耗时并只告警一次", async () => {
   const dir = await mkdtemp(join(tmpdir(), "bench-log-"));
   try {
     const red = join(dir, "red.png");
@@ -43,14 +43,18 @@ it("固定日志重现 real 微秒回绕，后续封装计时不会覆盖编码�
     await composeExecutor.run({
       manifestPath, assetPaths: { red }, outputDir: join(dir, "out"),
       signal: new AbortController().signal, onProgress() {},
+      onBenchmark: timings.onBenchmark,
       onTiming(stage, ms) {
         if (stage === "encode") encode.push(ms);
         timings.onTiming(stage, ms);
       },
     });
-    expect(encode[0]! + encode[1]!).toBe(18446744073737360);
-    expect(timings.result()).toMatchObject({ encode: null, compose: 13 });
-    expect(warnings).toEqual([expect.stringMatching(/encode.*回绕/)]);
+    // 编码阶段仅 encode_video 的 27808000 real 微秒有效，flush_video 回绕跳过，合计 27808 毫秒。
+    expect(encode[0]).toBe(27808);
+    // 封装耗时是小数毫秒；这里只要求没有回绕的巨大读数传进来。
+    expect(encode.every((ms) => Number.isFinite(ms) && ms >= 0 && ms < Number.MAX_SAFE_INTEGER / 1000)).toBe(true);
+    expect(timings.result()).toMatchObject({ encode: Math.round(27808 + encode[1]!), compose: 13 });
+    expect(warnings).toEqual(["stagesMs.encode 跳过 1 行回绕读数"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -7,6 +7,7 @@ import { parseArgs, promisify } from "node:util";
 import { composeExecutor } from "../executor/index.ts";
 import { ffmpeg, probe, quiet } from "../executor/local.ts";
 import type { Manifest, Scene } from "../manifest/schema.ts";
+import { stageTimings } from "./bench-timing.ts";
 
 const run = promisify(execFile);
 
@@ -44,9 +45,12 @@ async function bench(seconds: number, compare: boolean) {
     const manifestPath = join(dir, "manifest.json");
     async function measure(name: string) {
       await writeFile(manifestPath, JSON.stringify(manifest));
+      const warnings: string[] = [];
+      const timings = stageTimings(warnings);
       const start = performance.now();
       const { video } = await composeExecutor.run({
         manifestPath, assetPaths, outputDir: join(dir, name), signal, onProgress() {},
+        onTiming: timings.onTiming, onBenchmark: timings.onBenchmark,
       });
       const elapsedMs = Math.round(performance.now() - start);
       const { streams } = await probe(video, ["-show_entries",
@@ -54,6 +58,7 @@ async function bench(seconds: number, compare: boolean) {
       if (Number(streams[0]?.nb_frames) !== seconds * 30 || streams[1]?.time_base !== "1/48000"
         || streams[1]?.duration_ts !== seconds * 48000) throw new Error("成片帧数或采样数不符");
       console.log(JSON.stringify({ name, seconds, elapsedMs, streams,
+        stagesMs: timings.result(), warnings,
         concurrency: Number(process.env.COMPOSE_CONCURRENCY ?? cpus().length),
         preset: process.env.X264_PRESET || "veryfast", crf: manifest.output.video.crf }));
       return elapsedMs;

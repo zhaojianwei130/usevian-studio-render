@@ -2,8 +2,8 @@
 import type { Job } from "../executor/types.ts";
 
 type Stage = Parameters<NonNullable<Job["onTiming"]>>[0];
-type VideoStage = "decode" | "encode";
-type Readings = { us?: bigint; skipped: number; warningIndex?: number };
+type VideoStage = Parameters<NonNullable<Job["onBenchmark"]>>[0];
+type Readings = { us?: bigint; skipped: number; warningIndex?: number; pendingMs?: number };
 
 export function stageTimings(warnings: string[]) {
   const values: Record<Stage, number | null | "未测"> = {
@@ -12,6 +12,13 @@ export function stageTimings(warnings: string[]) {
   const video: Record<VideoStage, Readings> = { decode: { skipped: 0 }, encode: { skipped: 0 } };
 
   function onTiming(stage: Stage, ms: number) {
+    // 同一行紧接着还会通知毫秒观察者。精确值已入账，只跳过这一次，保留预处理和封装耗时。
+    if (stage === "decode" || stage === "encode") {
+      const rows = video[stage];
+      const paired = rows.pendingMs === ms;
+      rows.pendingMs = undefined;
+      if (paired) return;
+    }
     const previous = values[stage];
     if (previous === null) return;
     const total = (previous === "未测" ? 0 : previous) + ms;
@@ -25,7 +32,7 @@ export function stageTimings(warnings: string[]) {
   }
 
   // 各段分别返回日志。按行检查回绕，安全的单行读数之和仍可能超过安全整数。
-  onTiming.onBenchmark = (stage: VideoStage, us: bigint | null) => {
+  function onBenchmark(stage: VideoStage, us: bigint | null) {
     const rows = video[stage];
     if (us === null) {
       rows.skipped++;
@@ -33,11 +40,13 @@ export function stageTimings(warnings: string[]) {
       warnings[rows.warningIndex] = `stagesMs.${stage} 跳过 ${rows.skipped} 行回绕读数`;
     } else {
       rows.us = (rows.us ?? 0n) + us;
+      rows.pendingMs = Number(us) / 1000;
     }
-  };
+  }
 
   return {
     onTiming,
+    onBenchmark,
     result() {
       return Object.fromEntries(Object.entries(values).map(([stage, ms]) => {
         if (ms !== null && (stage === "decode" || stage === "encode")) {
