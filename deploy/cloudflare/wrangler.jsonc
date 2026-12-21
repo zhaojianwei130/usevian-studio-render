@@ -3,39 +3,47 @@
   "main": "worker.ts",
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "vars": { "JOB_TIMEOUT_MS": "1800000" },
-  // standard-3 = 2 vCPU，依据 R1-L06b 基准（2 vCPU、4 GiB）；实例规格名称部署前由总负责人核对
+  // 依据 R1-L06b 的 2 vCPU 基准选择规格。新策略由宿主在启动时指定规格并控制并发。
+  "vars": { "JOB_TIMEOUT_MS": "1800000", "INSTANCE_TYPE": "standard-3", "MAX_INSTANCES": "4" },
+  // 默认调度策略已弃用。应用创建后不能切换策略，首次部署就要声明命名镜像。
   "containers": [
     {
       "class_name": "RenderContainer",
-      "image": "../../Dockerfile",
-      "max_instances": 4,
-      "instance_type": "standard-3"
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "../../Dockerfile" } }
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "RENDER", "class_name": "RenderContainer" }]
+    "bindings": [
+      { "name": "RENDER", "class_name": "RenderContainer" },
+      { "name": "SLOTS", "class_name": "RenderSlots" }
+    ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["RenderContainer"] }
+    { "tag": "v1", "new_sqlite_classes": ["RenderContainer"] },
+    { "tag": "v2", "new_sqlite_classes": ["RenderSlots"] }
   ],
   "env": {
     "staging": {
       "name": "usevian-studio-render-staging",
-      "vars": { "JOB_TIMEOUT_MS": "1800000" },
+      "vars": { "JOB_TIMEOUT_MS": "1800000", "INSTANCE_TYPE": "standard-3", "MAX_INSTANCES": "2" },
       "containers": [
         {
           "class_name": "RenderContainer",
-          "image": "../../Dockerfile",
-          "max_instances": 2,
-          "instance_type": "standard-3"
+          "scheduling_policy": "durable_object",
+          "images": { "base": { "dockerfile": "../../Dockerfile" } }
         }
       ],
       "durable_objects": {
-        "bindings": [{ "name": "RENDER", "class_name": "RenderContainer" }]
+        "bindings": [
+          { "name": "RENDER", "class_name": "RenderContainer" },
+          { "name": "SLOTS", "class_name": "RenderSlots" }
+        ]
       },
+      // 预发 Worker 已使用 v1，保留原迁移并追加新类。
       "migrations": [
-        { "tag": "v1", "new_sqlite_classes": ["RenderContainer"] }
+        { "tag": "v1", "new_sqlite_classes": ["RenderContainer"] },
+        { "tag": "v2", "new_sqlite_classes": ["RenderSlots"] }
       ]
     }
   }

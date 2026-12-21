@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { RenderContainer } from "../../deploy/cloudflare/worker.ts";
-import type { ContainerPort, Env, RenderContext } from "../../deploy/cloudflare/types.d.ts";
+import worker, { RenderContainer, RenderSlots } from "../../deploy/cloudflare/worker.ts";
+import type { ContainerPort, Env, RenderContext, SlotsContext } from "../../deploy/cloudflare/types.d.ts";
 
 const key = "test-only";
 const raw = '{ "render_id" : "R_1-a", "extra" : "保持原字节" }\n';
@@ -14,7 +14,29 @@ function request(body: BodyInit = raw, token = key) {
   } as RequestInit);
 }
 
-function setup(timeout?: string) {
+// 每次访问重建协调对象，只共享事务存储，验证名额不依赖对象内存。
+function coordinator(max: string) {
+  const state = new Map<string, unknown>();
+  let pending = Promise.resolve();
+  const ctx: SlotsContext = {
+    storage: {
+      transaction(run) {
+        const result = pending.then(() => run({
+          async get<T>(key: string) { return structuredClone(state.get(key)) as T | undefined; },
+          async put(key, value) { state.set(key, structuredClone(value)); },
+        }));
+        pending = result.then(() => {}, () => {});
+        return result;
+      },
+    },
+  };
+  return {
+    idFromName: vi.fn((name: string) => ({ name })),
+    get: vi.fn(() => new RenderSlots(ctx, { MAX_INSTANCES: max })),
+  };
+}
+
+function setup(timeout?: string, slots = coordinator("4"), renderId = "R_1-a") {
   const monitor = Promise.withResolvers<void>();
   const state = new Map<string, unknown>();
   let alarmAt: number | undefined;
@@ -28,6 +50,7 @@ function setup(timeout?: string) {
     }),
   };
   const container = {
+    images: { base: "test-image" },
     running: false,
     start: vi.fn(() => { container.running = true; }),
     monitor: vi.fn(() => monitor.promise),
@@ -36,7 +59,7 @@ function setup(timeout?: string) {
     getTcpPort: vi.fn(() => port),
   };
   const ctx: RenderContext = {
-    id: { name: "R_1-a" },
+    id: { name: renderId },
     container,
     storage: {
       async get<T>(name: string) { return state.get(name) as T | undefined; },
@@ -55,7 +78,7 @@ function setup(timeout?: string) {
       return objects.get(name)!;
     }),
   };
-  const env: Env = { RENDER_KEY: key, JOB_TIMEOUT_MS: timeout, RENDER: namespace };
+  const env: Env = { RENDER_KEY: key, JOB_TIMEOUT_MS: timeout, RENDER: namespace, SLOTS: slots };
   const send = (req = request()) => worker.fetch(req, env);
   async function fireAlarm() {
     if (alarmAt === undefined) throw new Error("未设置闹钟");
@@ -66,7 +89,8 @@ function setup(timeout?: string) {
     objects.set(ctx.id.name!, instance);
     return instance.alarm();
   }
-  return { send, env, objects, container, health, run, namespace, monitor, fireAlarm, alarm: () => alarmAt };
+  const submit = () => send(request(JSON.stringify({ render_id: renderId })));
+  return { submit, send, env, objects, container, health, run, namespace, monitor, fireAlarm, alarm: () => alarmAt };
 }
 
 beforeEach(() => {
@@ -141,6 +165,7 @@ describe("入口只允许已鉴权且能定位作业的请求访问容器", () =
     expect(objects.size).toBe(1);
     expect(namespace.idFromName.mock.calls).toEqual([["R_1-a"], ["R_1-a"]]);
     expect(container.start).toHaveBeenCalledExactlyOnceWith({
+      image: container.images.base, instance: "standard-3",
       env: { RENDER_KEY: key, PORT: "8080", MAX_JOBS: "1" }, enableInternet: true,
     });
     expect(container.getTcpPort).toHaveBeenCalledWith(8080);
@@ -270,5 +295,169 @@ describe("收单结果不确定时不重放请求", () => {
     expect((await send()).status).toBe(202);
     expect(container.start).toHaveBeenCalledTimes(2);
     expect(alarm()).toBe(60_000);
+  });
+});
+
+describe("宿主按实例申请全局名额", () => {
+  it("同名并发只启动一次，使用命名镜像和默认规格，原样透传收单与冲突", async () => {
+    const { send, run, container } = setup();
+    run.mockResolvedValueOnce(new Response("已接收", { status: 202 }))
+      .mockResolvedValueOnce(new Response("冲突", { status: 409, headers: { "x-test": "id" } }));
+    const [accepted, conflict] = await Promise.all([send(), send()]);
+    expect(container.start).toHaveBeenCalledExactlyOnceWith({
+      image: container.images.base, instance: "standard-3",
+      env: { RENDER_KEY: key, PORT: "8080", MAX_JOBS: "1" }, enableInternet: true,
+    });
+    expect(container.getTcpPort).toHaveBeenCalledWith(8080);
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const [req] of run.mock.calls) {
+      expect(req.method).toBe("POST");
+      expect([...req.headers]).toEqual([...request().headers]);
+      expect(await req.text()).toBe(raw);
+    }
+    expect([accepted.status, await accepted.text()]).toEqual([202, "已接收"]);
+    expect([conflict.status, await conflict.text(), conflict.headers.get("x-test")])
+      .toEqual([409, "冲突", "id"]);
+  });
+
+  it("显式选择 lite 时使用指定规格", async () => {
+    const { send, env, container } = setup();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    env.INSTANCE_TYPE = "lite";
+    expect((await send()).status).toBe(202);
+    expect(container.start).toHaveBeenCalledWith(expect.objectContaining({ instance: "lite" }));
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each(["basic", "standard-1", "standard-2", "standard-3", "standard-4"])(
+    "显式选择 %s 时使用指定规格且不触发回退", async instance => {
+      const { send, env, container } = setup();
+      const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+      env.INSTANCE_TYPE = instance;
+      expect((await send()).status).toBe(202);
+      expect(container.start).toHaveBeenCalledWith(expect.objectContaining({ instance }));
+      expect(log).not.toHaveBeenCalled();
+    },
+  );
+
+  it("非法规格回退且日志不回显配置值", async () => {
+    const { send, env, container } = setup();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    env.INSTANCE_TYPE = "invalid";
+    expect((await send()).status).toBe(202);
+    expect(container.start).toHaveBeenCalledWith(expect.objectContaining({ instance: "standard-3" }));
+    expect(log).toHaveBeenCalledExactlyOnceWith({ reason: "INSTANCE_TYPE 无效，回退到 standard-3" });
+  });
+
+  it.each(["dev", "standard", "", "standard-0", "standard-5", " lite "])("拒绝白名单外的规格 %j，回退且日志不回显配置值", async instance => {
+    const { send, env, container } = setup();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    env.INSTANCE_TYPE = instance;
+    expect((await send()).status).toBe(202);
+    expect(container.start).toHaveBeenCalledWith(expect.objectContaining({ instance: "standard-3" }));
+    expect(log).toHaveBeenCalledExactlyOnceWith({ reason: "INSTANCE_TYPE 无效，回退到 standard-3" });
+  });
+
+  it("多个作业争抢两个名额时只有两个启动，重建后空闲归还可再申请", async () => {
+    const slots = coordinator("2");
+    const jobs = ["A", "B", "C"].map(id => setup(undefined, slots, id));
+    const statuses = await Promise.all(jobs.map(async job => (await job.submit()).status));
+    expect([...statuses].sort()).toEqual([202, 202, 429]);
+    expect(slots.idFromName.mock.calls.every(([name]) => name === "global")).toBe(true);
+    const denied = jobs[statuses.indexOf(429)]!;
+    expect(denied.container.start).not.toHaveBeenCalled();
+    expect(denied.container.getTcpPort).not.toHaveBeenCalled();
+    expect(denied.alarm()).toBeUndefined();
+    const active = jobs[statuses.indexOf(202)]!;
+    active.health.mockResolvedValueOnce(Response.json({ busy: 0 }));
+    await active.fireAlarm();
+    expect(active.container.destroy).toHaveBeenCalledOnce();
+    expect((await denied.submit()).status).toBe(202);
+  });
+
+  it("归还幂等，同名新实例不受旧实例重复归还影响", async () => {
+    const slots = coordinator("1");
+    const call = async (action: string, token: string, renderId = "A") => {
+      const response = await slots.get().fetch(new Request("https://slots.internal/" + action, {
+        method: "POST", body: JSON.stringify({ renderId, token, expiresAt: 10_000 }),
+      }));
+      return response.status;
+    };
+    expect(await call("acquire", "old")).toBe(204);
+    expect(await call("acquire", "old")).toBe(204);
+    expect(await call("release", "old")).toBe(204);
+    expect(await call("release", "old")).toBe(204);
+    expect(await call("acquire", "new")).toBe(204);
+    expect(await call("release", "old")).toBe(204);
+    expect(await call("acquire", "other", "B")).toBe(429);
+  });
+
+  it("冷启动后从收单起算时限，冲突不续期，丢失回收闹钟也能在宽限结束时释放", async () => {
+    const slots = coordinator("1");
+    const first = setup("5000", slots, "A");
+    const second = setup("5000", slots, "B");
+    first.health.mockRejectedValueOnce(new Error());
+    const pending = first.submit();
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await pending).status).toBe(202);
+    await vi.advanceTimersByTimeAsync(1000);
+    first.run.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    expect((await first.submit()).status).toBe(409);
+    vi.setSystemTime(35_099);
+    expect((await second.submit()).status).toBe(429);
+    vi.setSystemTime(35_100);
+    expect((await second.submit()).status).toBe(202);
+  });
+
+  it("启动异常或健康检查超时立即归还名额", async () => {
+    const slots = coordinator("1");
+    const first = setup(undefined, slots, "A");
+    first.container.start.mockImplementationOnce(() => { throw new Error(); });
+    expect((await first.submit()).status).toBe(503);
+    const second = setup(undefined, slots, "B");
+    second.health.mockImplementation(() => new Promise(() => {}));
+    const pending = second.submit();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await pending).status).toBe(503);
+    expect(second.container.destroy).toHaveBeenCalledOnce();
+    expect((await first.submit()).status).toBe(202);
+  });
+
+  it("协调者已发放但响应丢失时不启动，重建后的兜底闹钟仍能归还", async () => {
+    const slots = coordinator("1");
+    const first = setup(undefined, slots, "A");
+    const second = setup(undefined, slots, "B");
+    const remote = slots.get();
+    const fetch = remote.fetch.bind(remote);
+    vi.spyOn(remote, "fetch").mockImplementationOnce(async req => {
+      await fetch(req);
+      throw new Error();
+    });
+    slots.get.mockReturnValueOnce(remote);
+    expect((await first.submit()).status).toBe(503);
+    expect(first.container.start).not.toHaveBeenCalled();
+    expect((await second.submit()).status).toBe(429);
+    await first.fireAlarm();
+    expect((await second.submit()).status).toBe(202);
+  });
+
+  it("收单后协调者暂时不可用仍保留原响应和回收闹钟", async () => {
+    const slots = coordinator("1");
+    const { send, alarm, run } = setup(undefined, slots);
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    slots.get.mockReturnValueOnce(slots.get()).mockImplementationOnce(() => { throw new Error(); });
+    expect((await send()).status).toBe(202);
+    expect(run).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledOnce();
+    expect(alarm()).toBe(30_000);
+  });
+
+  it("上限无效或协调者不可用时不绕过并发控制", async () => {
+    const slots = coordinator("0");
+    const { send, container } = setup(undefined, slots);
+    expect((await send()).status).toBe(503);
+    slots.get.mockImplementationOnce(() => { throw new Error(); });
+    expect((await send()).status).toBe(503);
+    expect(container.start).not.toHaveBeenCalled();
   });
 });

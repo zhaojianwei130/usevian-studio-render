@@ -4,9 +4,14 @@ export interface ContainerPort {
   fetch(url: string | URL, init?: RequestInit | Request): Promise<Response>;
 }
 
+export type InstanceType = "lite" | "basic" | `standard-${1 | 2 | 3 | 4}`;
+
 export interface Container {
   readonly running: boolean;
-  start(options?: {
+  readonly images: Readonly<Record<string, string> & { base: string }>;
+  start(options: {
+    image: string;
+    instance?: InstanceType | { vcpu: number; memoryMib: number; diskMb: number };
     env?: Record<string, string>;
     enableInternet?: boolean;
     entrypoint?: string[];
@@ -33,11 +38,24 @@ export interface RenderContext {
   };
 }
 
+interface Namespace {
+  idFromName(name: string): ObjectId;
+  get(id: ObjectId): { fetch(request: Request): Promise<Response> };
+}
+
+type SlotTransaction = Pick<RenderContext["storage"], "get" | "put">;
+
+export interface SlotsContext {
+  readonly storage: {
+    transaction<T>(run: (txn: SlotTransaction) => Promise<T>): Promise<T>;
+  };
+}
+
 export interface Env {
   RENDER_KEY: string;
   JOB_TIMEOUT_MS?: string;
-  RENDER: {
-    idFromName(name: string): ObjectId;
-    get(id: ObjectId): { fetch(request: Request): Promise<Response> };
-  };
+  INSTANCE_TYPE?: string;
+  MAX_INSTANCES?: string;
+  RENDER: Namespace;
+  SLOTS: Namespace;
 }
