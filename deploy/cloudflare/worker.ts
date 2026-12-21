@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Env } from "./types.d.ts";
 
+export { RenderSlots } from "./slots.ts";
 export { RenderContainer } from "./container.ts";
 
 const maxBytes = 1024 * 1024;

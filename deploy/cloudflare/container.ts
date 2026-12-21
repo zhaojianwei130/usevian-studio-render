@@ -1,20 +1,33 @@
-import type { Container, Env, RenderContext } from "./types.d.ts";
+import { updateSlot, type Slot } from "./slots.ts";
+import type { Container, Env, InstanceType, RenderContext } from "./types.d.ts";
 
 const origin = "http://localhost:8080";
 const startupMs = 60_000;
+const forwardMs = 10_000;
 const intervalMs = 30_000;
 const graceMs = 30_000;
 const defaultTimeoutMs = 1_800_000;
+const instanceTypes: readonly InstanceType[] = [
+  "lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4",
+];
 
 interface Job {
   deadline: number;
   killAt?: number;
 }
 
+function instanceType(env: Env): InstanceType {
+  if (env.INSTANCE_TYPE === undefined) return "standard-3";
+  const instance = instanceTypes.find(name => name === env.INSTANCE_TYPE);
+  if (instance) return instance;
+  console.warn({ reason: "INSTANCE_TYPE 无效，回退到 standard-3" });
+  return "standard-3";
+}
+
 function jobTimeout(env: Env): number {
   const ms = Number(env.JOB_TIMEOUT_MS);
-  return Number.isSafeInteger(ms) && ms > 0 && ms <= Number.MAX_SAFE_INTEGER - Date.now()
-    ? ms : defaultTimeoutMs;
+  const max = Number.MAX_SAFE_INTEGER - Date.now() - startupMs - forwardMs - graceMs;
+  return Number.isSafeInteger(ms) && ms > 0 && ms <= max ? ms : defaultTimeoutMs;
 }
 
 // 端口可能接受连接却不回包，超时必须覆盖读取健康响应体的过程。
@@ -63,8 +76,14 @@ async function ready(container: Container): Promise<boolean> {
   return false;
 }
 
-async function cleanup({ container, storage }: RenderContext) {
+async function cleanup({ container, storage }: RenderContext, env: Env) {
   if (container.running) await container.destroy();
+  // 闹钟唤醒时对象可能已经重建，从持久化记录找回本次启动的名额。
+  const slot = await storage.get<Slot>("slot");
+  if (slot) {
+    await updateSlot(env, slot);
+    await storage.delete("slot");
+  }
   await storage.delete("job");
   await storage.deleteAlarm();
 }
@@ -73,18 +92,18 @@ async function schedule({ storage }: RenderContext, deadline: number) {
   await storage.setAlarm(Math.min(Date.now() + intervalMs, deadline));
 }
 
-export async function checkJob(ctx: RenderContext): Promise<void> {
+export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   const { container, storage } = ctx;
   const job = await storage.get<Job>("job");
-  if (!container.running || !job) return cleanup(ctx);
+  if (!container.running || !job) return cleanup(ctx, env);
   if (job.killAt !== undefined) {
     if (Date.now() < job.killAt) return storage.setAlarm(job.killAt);
-    return cleanup(ctx);
+    return cleanup(ctx, env);
   }
   const remaining = job.deadline - Date.now();
   if (remaining > 0) {
     const busy = await busyCount(container, Math.min(remaining, 5_000));
-    if (busy === 0) return cleanup(ctx);
+    if (busy === 0) return cleanup(ctx, env);
     if (Date.now() < job.deadline) return schedule(ctx, job.deadline);
   }
   // 先安排强制回收，进程已退出或信号发送失败也不能丢掉后续清理。
@@ -113,23 +132,44 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
   const { container, storage } = ctx;
   const current = container.running ? await storage.get<Job>("job") : undefined;
   if (current && Date.now() >= current.deadline) {
-    await checkJob(ctx);
+    await checkJob(ctx, env);
     return unavailable();
   }
+  let slot = await storage.get<Slot>("slot");
   if (!current) {
-    // 预设兜底回收，防止启动或转发中断后容器一直空转。
+    const renderId = ctx.id.name;
+    if (!renderId) return unavailable();
+    slot = { renderId, token: crypto.randomUUID() };
+    // 先记录本次申请。即使协调者已发放但响应丢失，闹钟也能按原标识归还。
     await storage.setAlarm(Date.now() + startupMs);
-    if (!container.running) {
-      // 上一个进程可能在回收闹钟前退出，旧时限不能用于新进程。
-      await storage.delete("job");
-      container.start({
-        env: { RENDER_KEY: env.RENDER_KEY, PORT: "8080", MAX_JOBS: "1" },
-        enableInternet: true,
-      });
-      watch(ctx);
+    await storage.delete("job");
+    await storage.put("slot", slot);
+    // 先覆盖冷启动和等候收单的时间，收到 202 后再按实际截止时间校准。
+    const expiresAt = Date.now() + startupMs + forwardMs + jobTimeout(env) + graceMs;
+    if (!await updateSlot(env, slot, expiresAt)) {
+      // 对象可能在上次启动途中重建，不能让尚未收单的进程失去回收闹钟。
+      if (!container.running) {
+        await storage.delete("slot");
+        await storage.deleteAlarm();
+      }
+      return new Response(null, { status: 429 });
+    }
+    try {
+      if (!container.running) {
+        container.start({
+          image: container.images.base,
+          instance: instanceType(env),
+          env: { RENDER_KEY: env.RENDER_KEY, PORT: "8080", MAX_JOBS: "1" },
+          enableInternet: true,
+        });
+        watch(ctx);
+      }
+    } catch {
+      await cleanup(ctx, env);
+      return unavailable();
     }
     if (!await ready(container)) {
-      await cleanup(ctx);
+      await cleanup(ctx, env);
       return unavailable();
     }
     // 收单响应丢失时，按可能已收单处理，交给健康检查回收。
@@ -138,7 +178,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     await schedule(ctx, deadline);
   }
 
-  const response = await bounded(10_000, signal => container.getTcpPort(8080).fetch(
+  const response = await bounded(forwardMs, signal => container.getTcpPort(8080).fetch(
     origin + "/run", new Request(request, { signal, redirect: "manual" }),
   ));
   // 只有新收单才重置时限。重复提交的 409 或参数错误均不延长已有作业。
@@ -146,6 +186,10 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     const deadline = Date.now() + jobTimeout(env);
     await storage.put<Job>("job", { deadline });
     await schedule(ctx, deadline);
+    // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
+    if (slot && !await updateSlot(env, slot, deadline + graceMs).catch(() => false)) {
+      console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
+    }
   }
   return response;
 }
@@ -174,6 +218,6 @@ export class RenderContainer {
   }
 
   alarm(): Promise<void> {
-    return this.enqueue(() => checkJob(this.ctx));
+    return this.enqueue(() => checkJob(this.ctx, this.env));
   }
 }
