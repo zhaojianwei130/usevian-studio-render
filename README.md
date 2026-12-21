@@ -105,8 +105,37 @@ COMPOSE_CONCURRENCY=4 node dist/cli/bench-manifest.js --seconds 60
 - `render_id` 和资产 id 匹配 `^[A-Za-z0-9_-]{1,64}$`。超时为正整数毫秒，缺省 15 分钟，最多 30 分钟。
 - `probe` 仅接收一个资产，无清单和上传。用 ffprobe 探测本地媒体，无音轨时音频编码及采样率为 `null`。
 - `compose` 还需 `manifest_url` 和 `output_urls`。其中 `video` 为必填的 MP4 上传地址，`cover` 为可选的 JPEG 上传地址。清单和素材分别 GET 一次，产物按实际长度和类型 PUT。仅上传有对应地址的产物。
+- `still` 根据单场清单和指定时间输出一张带 AIGC 元数据的 PNG。
 - `transcode` 从已有成片导出其他平台规格。只下载 `asset_urls.source`，不接收清单，上传方式同 `compose`。
 - 接受时返回 `202 {"accepted":true}`。校验错误返回 400 和 `bad_request`，鉴权失败 401，同一作业正在执行 409，满载 429，关停中 503。收到 SIGTERM 时中止在途执行，以可重试的 `internal` 通知，等待终态通知结束后退出。
+
+### 静态图作业
+
+```json
+{
+  "job_id": "job_2",
+  "render_id": "r_2",
+  "kind": "still",
+  "manifest_url": "https://storage.example/manifest",
+  "asset_urls": {
+    "as_1": "https://storage.example/picture",
+    "mark": "https://storage.example/mark"
+  },
+  "output_urls": { "image": "https://storage.example/image.png" },
+  "still": { "format": "png", "at_ms": 0 },
+  "callback_url": "https://studio.example/internal/render",
+  "callback_token": "replace-with-a-random-per-job-token",
+  "timeout_ms": 900000
+}
+```
+
+公共字段沿用 `compose`。`manifest_url`、`asset_urls`、`output_urls` 和 `still` 必填。输出地址只允许 `image`，`still.format` 只能为 `png`。`still.at_ms` 为非负安全整数毫秒，默认 0。缺少必填字段、出现未知字段或请求值越界时返回 400 `bad_request`。
+
+Studio 提供单场、无转场、无动画的静态清单。多场或 `at_ms` 大于等于清单总时长时回调 `invalid_manifest`。取第 `floor(at_ms × fps / 1000)` 帧，按成片的图层、字幕、贴片和 `aigc.visible` 角标合成，忽略音轨，无须下载音频素材。
+
+按画布原尺寸输出 8 位 RGB、sRGB、无透明通道的 PNG。唯一的文本块为 `AIGC` iTXt，内容是 `aigc.metadata` 的 UTF-8 JSON，压缩标志和方法均为 0，语言标签和译名为空，不写时间块。上传前从最终文件重新读取原文。元数据为空或读回失败时回调不可重试的 `compose_failed`，不上传。其他失败码沿用 `compose`。
+
+以 PUT 上传到 `output_urls.image`，带 `Content-Type: image/png` 和实际的 `Content-Length`。`/done` 的 `outputs` 只有 `image`，含 `bytes` 和 `sha256`。`probe` 报告 `width`、`height`、`bytes` 和从 PNG 读回的 `comment` 原文，其余媒体字段为 `null`，计时字段沿用 `compose`。
 
 ### 转码作业
 
@@ -153,7 +182,7 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 | `/done` | `kind`、已上传产物的 `outputs`（各含 `bytes`、`sha256`，探测作业为空对象）、`probe`（宽高、帧率、毫秒时长、视频和音频编码、采样率、字节数、容器 `comment`、色彩标签与 HDR 标记）、`timings`（`download_ms`、`compose_ms`、`upload_ms`、`total_ms`） |
 | `/failed` | `code`、`message` 和 `retryable`，仅 `download_failed`、`upload_failed`、`timeout`、`internal` 可重试 |
 
-仅 `probe` 作业的 `/done` 回调包含 `probe.sha256`。它是按下载的源文件原始字节计算的 SHA-256，表示为 64 位小写十六进制字符串。下载中断或超限时只回报失败，不返回摘要。`compose` 和 `transcode` 的产物摘要仍在 `outputs` 中。
+仅 `probe` 作业的 `/done` 回调包含 `probe.sha256`。它是按下载的源文件原始字节计算的 SHA-256，表示为 64 位小写十六进制字符串。下载中断或超限时只回报失败，不返回摘要。`compose`、`still` 和 `transcode` 的产物摘要均在 `outputs` 中。
 
 以下是探测一段 PQ 视频的 `/done` 回调示例。
 

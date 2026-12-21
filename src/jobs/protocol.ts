@@ -27,6 +27,7 @@ type OutputUrls = { video: string; cover?: string };
 export type Job = BaseJob & (
   | { kind: "probe" }
   | { kind: "compose"; manifest_url: string; output_urls: OutputUrls }
+  | { kind: "still"; manifest_url: string; output_urls: { image: string }; still: { format: "png"; at_ms: number } }
   | { kind: "transcode"; transcode: TranscodeOptions; output_urls: OutputUrls }
 );
 
@@ -78,7 +79,7 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
   const { job_id, render_id, kind, callback_token, asset_urls, output_urls, timeout_ms = 900_000 } = value;
   check(typeof job_id === "string" && job_id.trim(), "job_id");
   check(typeof render_id === "string" && idPattern.test(render_id), "render_id");
-  check(kind === "compose" || kind === "probe" || kind === "transcode", "kind");
+  check(kind === "compose" || kind === "probe" || kind === "still" || kind === "transcode", "kind");
   check(typeof timeout_ms === "number" && Number.isInteger(timeout_ms)
     && timeout_ms > 0 && timeout_ms <= 1_800_000, "timeout_ms");
   check(typeof callback_token === "string" && Buffer.byteLength(callback_token) >= 32, "callback_token");
@@ -96,6 +97,19 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
     return { ...base, kind };
   }
   check(object(output_urls), "output_urls");
+  if (kind === "still") {
+    onlyKeys(value, ["job_id", "render_id", "kind", "callback_url", "callback_token", "timeout_ms",
+      "asset_urls", "manifest_url", "output_urls", "still"], "静态图作业");
+    onlyKeys(output_urls, ["image"], "output_urls");
+    const image = url(output_urls.image, "output_urls.image");
+    const manifest_url = url(value.manifest_url, "manifest_url");
+    check(object(value.still), "still");
+    onlyKeys(value.still, ["format", "at_ms"], "still");
+    const { format, at_ms = 0 } = value.still;
+    check(format === "png", "still.format");
+    check(typeof at_ms === "number" && Number.isSafeInteger(at_ms) && at_ms >= 0, "still.at_ms");
+    return { ...base, kind, manifest_url, output_urls: { image }, still: { format, at_ms } };
+  }
   const video = url(output_urls.video, "output_urls.video");
   const cover = output_urls.cover === undefined ? undefined : url(output_urls.cover, "output_urls.cover");
   if (kind === "transcode") {

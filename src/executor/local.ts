@@ -86,7 +86,7 @@ export async function probeForCallback(path: string, signal: AbortSignal) {
   }
 }
 
-export async function load(job: Job) {
+export async function load(job: Job, prepare?: (plan: ReturnType<typeof validateManifest>) => Promise<void>) {
   const { outputDir, manifestPath, assetPaths, signal } = job;
   signal.throwIfAborted();
   if (!isAbsolute(outputDir) || ["", ".", ".."].includes(basename(outputDir))) {
@@ -106,6 +106,8 @@ export async function load(job: Job) {
   let raw: unknown;
   try { raw = JSON.parse(json); } catch { invalid("$", "invalid_json"); }
   const plan = validateManifest(raw);
+  // 静态图在本地路径检查前按已校验的引用准备素材，避免下载音轨。
+  await prepare?.(plan);
   const paths: Record<string, string> = Object.create(null);
   for (const [id, at] of plan.references) {
     if (!Object.hasOwn(assetPaths, id) || !assetPaths[id]) invalid(at, "missing_asset");

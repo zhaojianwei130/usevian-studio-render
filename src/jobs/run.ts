@@ -1,6 +1,7 @@
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { probeForCallback } from "../executor/local.ts";
+import { renderStill } from "../executor/still.ts";
 import { transcode } from "../executor/transcode.ts";
 import { callback } from "./callback.ts";
 import { compose } from "./executor.ts";
@@ -24,24 +25,32 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   await mkdir(assetDir);
   await mkdir(outputDir);
   progress("download");
-  if (job.kind === "compose") {
+  if (job.kind === "compose" || job.kind === "still") {
     await download(job.manifest_url, manifestPath, limits.maxAssetBytes, signal);
   }
   const assetPaths: Record<string, string> = Object.create(null);
   // parseJob 已保证探测作业只有一个资产，只有它需要回报源文件摘要。
   let probeSha256: string | undefined;
-  for (const [id, url] of Object.entries(job.asset_urls)) {
-    assetPaths[id] = join(assetDir, id);
-    const sha256 = await download(url, assetPaths[id], limits.maxAssetBytes, signal);
-    if (job.kind === "probe") probeSha256 = sha256;
-  }
-  const downloaded = now();
   const outputs: Record<string, { bytes: number; sha256: string }> = {};
-  const timings = { download_ms: downloaded - start, compose_ms: 0, upload_ms: 0, total_ms: 0 };
-  if (job.kind === "probe") {
-    const metadata = await probeForCallback(Object.values(assetPaths)[0]!, signal);
-    timings.total_ms = now() - start;
-    return { kind: job.kind, outputs, probe: { ...metadata, sha256: probeSha256 }, timings };
+  const timings = { download_ms: 0, compose_ms: 0, upload_ms: 0, total_ms: 0 };
+  let downloaded = start;
+  async function prepareAssets(ids: Iterable<string>) {
+    for (const id of ids) {
+      if (!Object.hasOwn(job.asset_urls, id)) throw new JobError("invalid_manifest");
+      assetPaths[id] = join(assetDir, id);
+      const sha256 = await download(job.asset_urls[id]!, assetPaths[id], limits.maxAssetBytes, signal);
+      if (job.kind === "probe") probeSha256 = sha256;
+    }
+    downloaded = now();
+    timings.download_ms = downloaded - start;
+  }
+
+  function finish(composed: number) {
+    const end = now();
+    timings.compose_ms = composed - downloaded;
+    timings.upload_ms = end - composed;
+    timings.total_ms = end - start;
+    return timings;
   }
 
   let lastProgress = -Infinity;
@@ -51,10 +60,32 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
     lastProgress = time;
     progress("compose", Math.max(0, Math.min(100, percent)));
   }
+  const input = { manifestPath, assetPaths, outputDir, signal, onProgress };
+  if (job.kind === "still") {
+    const result = await renderStill(input, job.still.at_ms, prepareAssets);
+    signal.throwIfAborted();
+    const image = await outputFile(outputDir, result.image);
+    const composed = now();
+    progress("upload");
+    outputs.image = await upload(job.output_urls.image, image, "image/png", signal);
+    const probe = {
+      width: result.width, height: result.height, bytes: image.bytes, comment: result.comment,
+      fps: null, duration_ms: null, video_codec: null, audio_codec: null, audio_sample_rate: null,
+      color: null, hdr: null,
+    };
+    return { kind: job.kind, outputs, probe, timings: finish(composed) };
+  }
+  await prepareAssets(Object.keys(job.asset_urls));
+  if (job.kind === "probe") {
+    const metadata = await probeForCallback(Object.values(assetPaths)[0]!, signal);
+    timings.total_ms = now() - start;
+    return { kind: job.kind, outputs, probe: { ...metadata, sha256: probeSha256 }, timings };
+  }
+
   if (job.kind === "transcode") onProgress(0);
   const result = job.kind === "transcode"
     ? await transcode(dir, job.transcode, !!job.output_urls.cover, signal)
-    : await compose({ manifestPath, assetPaths, outputDir, signal, onProgress });
+    : await compose(input);
   signal.throwIfAborted();
   const video = await outputFile(outputDir, result.video);
   const cover = result.cover && job.output_urls.cover ? await outputFile(outputDir, result.cover) : null;
@@ -65,11 +96,7 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   if (cover && job.output_urls.cover) {
     outputs.cover = await upload(job.output_urls.cover, cover, "image/jpeg", signal);
   }
-  const end = now();
-  timings.compose_ms = composed - downloaded;
-  timings.upload_ms = end - composed;
-  timings.total_ms = end - start;
-  return { kind: job.kind, outputs, probe: metadata, timings };
+  return { kind: job.kind, outputs, probe: metadata, timings: finish(composed) };
 }
 
 export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
