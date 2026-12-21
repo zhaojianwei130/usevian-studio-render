@@ -204,3 +204,7 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 - 封面按 `extras.cover_at_ms` 时刻所在帧生成质量 85 的 JPEG，超过末尾时取最后一帧。字段为 `null` 时取成片中点与 1 秒中较早者。忽略 `srt` 和 `jianying`，由 Studio 生成。
 - 清单错误抛出 `invalid_manifest`，消息包含首条错误码和字段路径。非空 `chroma` 和空图层数组返回 `unsupported_feature`。预检和获取文字警告可调用 [`validateComposition`](src/executor/layers.ts)。它与 `validateManifest` 使用同一套校验。
 - 构建后运行 `node dist/cli/bench-pip.js` 生成并探测 15 秒画中画成片。加 `--seconds 30 --compare` 可在相同素材上依次测量单层和增加椭圆数字人层的耗时。基准结束后自动清理临时目录。
+
+## 部署到 Cloudflare
+
+[宿主 Worker 与部署说明](deploy/cloudflare/README.md) 包含 staging 和生产配置、密钥设置、费用控制、专项测试、日志与回滚。Worker 在启动容器前鉴权，按 `render_id` 路由到 Durable Object，作业结束后由闹钟检查并销毁空闲容器。`GET /healthz` 只检查 Worker 自身。
