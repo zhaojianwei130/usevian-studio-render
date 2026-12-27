@@ -498,6 +498,47 @@ describe("宿主按实例申请全局名额", () => {
     expect(first.run).toHaveBeenCalledOnce();
   });
 
+  it("复用续租卡住时只等剩余的 100 毫秒，到期立即关停", async () => {
+    const slots = coordinator("1");
+    const first = setup("5000", slots, "A");
+    expect((await first.submit()).status).toBe(202);
+    vi.setSystemTime(4_900);
+    const remote = slots.get();
+    vi.spyOn(remote, "fetch").mockImplementationOnce(() => new Promise(() => {}));
+    slots.get.mockReturnValueOnce(remote);
+    const pending = first.submit();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(first.container.signal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.container.signal).toHaveBeenCalledWith(15);
+    expect((await pending).status).toBe(503);
+    expect(first.run).toHaveBeenCalledOnce();
+    expect(first.alarm()).toBe(5_000 + graceMs);
+  });
+
+  it("续租成功但回包时已越过原截止时间，排队的闹钟不会漏发或重发关停信号", async () => {
+    const slots = coordinator("1");
+    const first = setup("5000", slots, "A");
+    expect((await first.submit()).status).toBe(202);
+    vi.setSystemTime(4_900);
+    const remote = slots.get();
+    const fetch = remote.fetch.bind(remote);
+    vi.spyOn(remote, "fetch").mockImplementationOnce(async req => {
+      const result = await fetch(req);
+      // 模拟事件循环恢复后先处理回包，超时定时器还没执行。
+      vi.setSystemTime(9_800);
+      return result;
+    });
+    slots.get.mockReturnValueOnce(remote);
+    const instance = first.objects.get("A")!;
+    const pending = instance.fetch(request());
+    await instance.alarm();
+    expect((await pending).status).toBe(503);
+    expect(first.run).toHaveBeenCalledOnce();
+    expect(first.container.signal).toHaveBeenCalledExactlyOnceWith(15);
+    expect(first.alarm()).toBe(9_800 + graceMs);
+  });
+
   it("续租只改仍存在且标识相同的租约，迟到的旧续租不覆盖新结果", async () => {
     const slots = coordinator("1");
     const call = async (action: string, token: string, expiresAt: number, revision?: number, renderId = "A") => {

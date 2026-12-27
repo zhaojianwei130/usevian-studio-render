@@ -91,10 +91,13 @@ async function cleanup({ container, storage }: RenderContext, env: Env) {
 }
 
 // 续租最多等一个转发时长。协调者按 revision 只接受更新的续租，等待超时后迟到的请求也不会覆盖后来的结果。
-async function renew({ storage }: RenderContext, env: Env, slot: Slot, expiresAt: number) {
+async function renew({ storage }: RenderContext, env: Env, slot: Slot, expiresAt: number, deadline = Infinity) {
   const revision = (await storage.get<number>("revision") ?? 0) + 1;
   await storage.put("revision", revision);
-  return bounded(forwardMs, () => updateSlot(env, slot, expiresAt, revision));
+  // 读写版本也会耗时，发请求前再计算剩余时间，避免续租占住关停闹钟的队列。
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return false;
+  return bounded(Math.min(forwardMs, remaining), () => updateSlot(env, slot, expiresAt, revision));
 }
 
 async function schedule({ storage }: RenderContext, deadline: number) {
@@ -157,7 +160,12 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     // 续租本身最多等一个转发时长，预留里再算一份，转发和收单后的截止时间都落在租期内；
     // 时限配置可能已调小，预留也不能短于在途作业自己的回收时间。
     const expiresAt = Math.max(Date.now() + 2 * forwardMs + jobTimeout(env), current.deadline) + graceMs;
-    const extended = await renew(ctx, env, slot, expiresAt).catch(() => undefined);
+    const extended = await renew(ctx, env, slot, expiresAt, current.deadline).catch(() => undefined);
+    // 即使续租成功，回包也可能先于已经到期的定时器被处理。
+    if (Date.now() >= current.deadline) {
+      await checkJob(ctx, env);
+      return unavailable();
+    }
     if (extended === undefined) return unavailable();
     if (!extended) return new Response(null, { status: 429 });
   } else {
