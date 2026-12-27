@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -157,6 +157,22 @@ it("原声对齐：MPEG-TS 只取音轨时也按视频流的绝对起点对齐",
   const pcm = (await decodeLayerAudio(path, new AbortController().signal, 96000, 0, 1))!;
   // AAC 编码器延迟会带来几毫秒误差，错位的实现差出约 480 毫秒。
   expect(Math.abs(firstSound(pcm) - 60000)).toBeLessThanOrEqual(240);
+});
+
+it("MPEG-TS 拼接后时间戳重置，第二段原声仍接在第一段之后", async () => {
+  const segment = (name: string, audio: string) => make(name, ".ts", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-f", "lavfi", "-i", audio,
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "aac",
+  ]);
+  const first = await segment("ts-silent", "anullsrc=r=48000:cl=mono:d=2");
+  const second = await segment("ts-tone", "sine=f=440:d=2:r=48000");
+  const path = join(dir, "reset-ts");
+  await writeFile(path, Buffer.concat([await readFile(first), await readFile(second)]));
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 4 * 48000, 0, 1))!;
+  expect(pcm.length).toBe(4 * 48000 * 2);
+  // 两次独立编码会增加少量 AAC 填充，第二段才有声音。
+  expect(Math.abs(firstSound(pcm) - 2 * 48000)).toBeLessThan(50 * 48);
+  expect(firstSound(pcm.subarray(3 * 48000 * 2))).toBeGreaterThanOrEqual(0);
 });
 
 it("原声对齐：另有更早开始的音轨时不裁掉第一条音轨的开头", async () => {

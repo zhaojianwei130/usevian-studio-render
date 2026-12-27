@@ -6,20 +6,27 @@ import { runMedia } from "../lib/media-process.ts";
 
 const gain = (db: number) => 10 ** (db / 20);
 
+// 拼接的 TS 在段首可能回退到旧时间戳。仅回退时让新段接续上一帧末尾，
+// 保留首帧绝对时间和段内间隙。寄存器 0 存本段偏移，1 存上一帧时长。
+const continuousTs = "asetpts='if(lt(PTS,PREV_INPTS),st(0,PREV_OUTPTS+ld(1)-PTS));st(1,NB_SAMPLES/SR/TB);PTS+ld(0)'";
+
 // 统一成双声道浮点 PCM 后按采样混合。变速用重解释采样率，保留音高变化。
 // origin 是音轨起点的绝对 48 kHz 采样序号，start 是剪入点相对音轨起点的采样数。
 // 保留输入时间戳，避免 FFmpeg 按所选流重新校正起点，导致 MPEG-TS 和多音轨错位。
 // first_pts 按输入采样率计数，先统一到 48 kHz 再对齐，非 48 kHz 素材才不会错位。
-async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1, origin?: number) {
+async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1,
+  timing?: { origin: number; mpegts: boolean }) {
   const trim = Math.max(0, start);
   const filters = [
-    "aresample=48000", ...(origin === undefined ? [] : [`aresample=48000:first_pts=${origin}`]),
+    "aresample=48000",
+    ...(timing?.mpegts ? [continuousTs] : []),
+    ...(timing ? [`aresample=48000:first_pts=${timing.origin}`] : []),
     ...(start < 0 ? [`adelay=delays=${-start}S:all=1`] : []),
     `atrim=start_sample=${trim}:end_sample=${trim + Math.ceil(count * speed)}`,
     `asetrate=${Math.round(48000 * speed)}`, "aresample=48000", `atrim=end_sample=${count}`,
   ];
   const { stdout } = await runMedia(ffmpeg(), [
-    ...quiet, ...(origin === undefined ? [] : ["-copyts"]), ...localInput, "-i", path, "-map", "0:a:0", "-af", filters.join(","),
+    ...quiet, ...(timing ? ["-copyts"] : []), ...localInput, "-i", path, "-map", "0:a:0", "-af", filters.join(","),
     "-ac", "2", "-f", "f32le", "pipe:1",
   ], { signal, encoding: "buffer", maxBuffer: count * 8 + 8192 });
   return new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
@@ -28,8 +35,8 @@ async function decode(path: string, signal: AbortSignal, count: number, start = 
 // 视频帧按视频流的起始时间戳定位（decoder.ts），原声也要从同一零点起算，
 // 否则音频流晚于或早于视频流开始时会整体错位。
 export async function decodeLayerAudio(path: string, signal: AbortSignal, count: number, start: number, speed: number) {
-  const info: { streams: { codec_type?: string; start_time?: string }[] } =
-    await probe(path, ["-show_entries", "stream=codec_type,start_time"], signal);
+  const info: { streams: { codec_type?: string; start_time?: string }[]; format?: { format_name?: string } } =
+    await probe(path, ["-show_entries", "stream=codec_type,start_time:format=format_name"], signal);
   const audio = info.streams.find(s => s.codec_type === "audio");
   if (!audio) return null;
   const video = Number(info.streams.find(s => s.codec_type === "video")?.start_time);
@@ -39,7 +46,9 @@ export async function decodeLayerAudio(path: string, signal: AbortSignal, count:
   // 音轨在所需区间之后才开始时不解码，原声留空。
   if (offset >= start + Math.ceil(count * speed)) return new Float32Array(0);
   // first_pts 的补偿可能忽略 1 毫秒的偏差。变速前按采样裁剪或只补剪入点之后的空白。
-  return decode(path, signal, count, start - offset, speed, origin + offset);
+  return decode(path, signal, count, start - offset, speed, {
+    origin: origin + offset, mpegts: info.format?.format_name === "mpegts",
+  });
 }
 
 export function duckEnvelope(count: number, ranges: [number, number][]) {
