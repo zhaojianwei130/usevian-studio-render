@@ -1,6 +1,6 @@
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { probeForCallback } from "../executor/local.ts";
+import { manifestMaxBytes, probeForCallback } from "../executor/local.ts";
 import { renderStill } from "../executor/still.ts";
 import { transcode } from "../executor/transcode.ts";
 import { callback } from "./callback.ts";
@@ -15,9 +15,14 @@ interface Limits {
 
 const now = () => Math.floor(performance.now());
 
-async function execute(job: Job, limits: Limits, dir: string, signal: AbortSignal, start: number) {
+async function execute(job: Job, limits: Limits, dir: string, signal: AbortSignal, start: number,
+  inflight: Set<Promise<void>>) {
   const progress = (stage: string, percent = 0) => {
-    if (!signal.aborted) void callback(job, "progress", { stage, percent });
+    if (signal.aborted) return;
+    // 进度只发一次且不重试，但必须跟踪：终态通知要等它们落定，接收方才不会先收到终态再收到旧进度。
+    const sending = callback(job, "progress", { stage, percent });
+    inflight.add(sending);
+    void sending.finally(() => inflight.delete(sending));
   };
   const manifestPath = join(dir, "manifest.json");
   const assetDir = join(dir, "assets");
@@ -26,7 +31,8 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   await mkdir(outputDir);
   progress("download");
   if (job.kind === "compose" || job.kind === "still") {
-    await download(job.manifest_url, manifestPath, limits.maxAssetBytes, signal);
+    // 清单整份读入内存解析，不能沿用视频素材的下载限额。
+    await download(job.manifest_url, manifestPath, Math.min(limits.maxAssetBytes, manifestMaxBytes), signal);
   }
   const assetPaths: Record<string, string> = Object.create(null);
   // parseJob 已保证探测作业只有一个资产，只有它需要回报源文件摘要。
@@ -85,7 +91,7 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   if (job.kind === "transcode") onProgress(0);
   const result = job.kind === "transcode"
     ? await transcode(dir, job.transcode, !!job.output_urls.cover, signal)
-    : await compose(input);
+    : await compose({ ...input, needsCover: !!job.output_urls.cover });
   signal.throwIfAborted();
   const video = await outputFile(outputDir, result.video);
   const cover = result.cover && job.output_urls.cover ? await outputFile(outputDir, result.cover) : null;
@@ -105,6 +111,7 @@ export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
   const timer = setTimeout(() => deadline.abort(new JobError("timeout")), job.timeout_ms);
   const signal = AbortSignal.any([shutdown, deadline.signal]);
   let result: Awaited<ReturnType<typeof execute>> | JobError;
+  const inflight = new Set<Promise<void>>();
   try {
     await mkdir(limits.workRoot, { recursive: true, mode: 0o700 });
     const dir = join(await realpath(limits.workRoot), job.render_id);
@@ -112,7 +119,7 @@ export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
     await mkdir(dir, { mode: 0o700 });
     try {
       signal.throwIfAborted();
-      result = await execute(job, limits, dir, signal, start);
+      result = await execute(job, limits, dir, signal, start, inflight);
     } finally {
       await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     }
@@ -123,6 +130,8 @@ export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
   } finally {
     clearTimeout(timer);
   }
+  // 每次进度请求最多等待 progressCallbackBudgetMs，宿主宽限已把这段时间算进去。
+  await Promise.allSettled(inflight);
   if (result instanceof JobError) await callback(job, "failed", result.payload());
   else await callback(job, "done", result);
 }

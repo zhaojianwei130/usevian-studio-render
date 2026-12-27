@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { execFile } from "node:child_process";
+import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { crc32 } from "node:zlib";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { decodeLayerAudio, duckEnvelope } from "../../executor/audio.ts";
+import { timestamps } from "../../executor/decoder.ts";
+import { composeExecutor } from "../../executor/index.ts";
+import { playback } from "../../executor/layers.ts";
+import type { Manifest } from "../../manifest/schema.ts";
+import { ffmpegBin } from "../ffmpeg-path.ts";
+import { fixture, full, scene } from "./manifest-fixtures.ts";
+
+const run = promisify(execFile);
+let dir: string;
+
+beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "executor-hardening-")); });
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+
+// 下载后的素材没有扩展名，生成时先用扩展名选封装再改名。
+async function make(name: string, ext: string, args: string[]) {
+  const file = join(dir, name);
+  await run(ffmpegBin(), ["-v", "error", "-y", ...args, file + ext]);
+  await rename(file + ext, file);
+  return file;
+}
+
+function firstSound(pcm: Float32Array) {
+  return pcm.findIndex(sample => Math.abs(sample) > 1e-4) >> 1;
+}
+
+function naiveDuck(count: number, ranges: [number, number][]) {
+  const envelope = new Float32Array(count);
+  const ramp = 150 * 48;
+  for (const [a, b] of ranges) {
+    if (b <= a) continue;
+    for (let i = Math.max(0, a - ramp); i < Math.min(count, b + ramp); i++) {
+      envelope[i] = Math.max(envelope[i]!, Math.min(1, 1 + (i - a) / ramp, 1 + (b - i) / ramp));
+    }
+  }
+  return envelope;
+}
+
+it("大量重叠配音的闪避包络只按总时长计算，不长时间阻塞事件循环", () => {
+  const count = 180 * 48000;
+  const start = performance.now();
+  const envelope = duckEnvelope(count, Array.from({ length: 48 }, () => [0, count] as [number, number]));
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(envelope[0]).toBe(1);
+  expect(envelope[count - 1]).toBe(1);
+});
+
+it("合并区间后的包络与逐段取最大值一致", () => {
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;
+  for (let round = 0; round < 50; round++) {
+    const count = 48000;
+    const ranges = Array.from({ length: random(8) }, () => {
+      const a = random(count) - 2000;
+      return [a, a + random(20000) - 1000] as [number, number];
+    });
+    expect(duckEnvelope(count, ranges)).toEqual(naiveDuck(count, ranges));
+  }
+});
+
+it("视频流起始时间戳不为零时，探测区间仍覆盖所需的源帧", async () => {
+  const path = await make("offset-ts", ".ts", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-c:v", "libx264", "-output_ts_offset", "6.4",
+  ]);
+  const layer = playback(scene("v", 1000).layers[0]!);
+  const { times } = await timestamps(path, layer, 1000, new AbortController().signal);
+  expect(times[0]).toBeCloseTo(0, 6);
+  // 需要 0～999 毫秒的帧，探测多读一秒，10 fps 应拿到约 20 帧。
+  expect(times.length).toBeGreaterThanOrEqual(19);
+});
+
+it("原声按视频流起点对齐：音频晚开始时前面补静音", async () => {
+  const path = await make("late-audio", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+    "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=f=440:d=2:r=48000",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!;
+  expect(pcm.length).toBe(96000);
+  expect(Math.abs(firstSound(pcm) - 24000)).toBeLessThanOrEqual(2);
+});
+
+it("原声按视频流起点对齐：音频早开始时裁掉视频起点之前的部分", async () => {
+  const path = await make("early-audio", ".mkv", [
+    "-itsoffset", "0.5", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.5[s];sine=f=440:d=2:r=48000[t];[s][t]concat=n=2:v=0:a=1",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!;
+  expect(firstSound(pcm)).toBeLessThanOrEqual(2);
+});
+
+it("没有音轨的视频不解码原声", async () => {
+  const path = await make("mute", ".mp4", ["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-c:v", "libx264"]);
+  expect(await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1)).toBeNull();
+});
+
+async function compose(m: Manifest, assetPaths: Record<string, string>, needsCover?: boolean) {
+  const work = await mkdtemp(join(dir, "job-"));
+  const manifestPath = join(work, "manifest.json");
+  await writeFile(manifestPath, JSON.stringify(m));
+  const outputDir = join(work, "out");
+  const result = await composeExecutor.run({
+    manifestPath, assetPaths, outputDir, signal: new AbortController().signal, onProgress() {}, needsCover,
+  });
+  return { result, outputDir };
+}
+
+function small(): Manifest {
+  const m = fixture(320, 180);
+  m.scenes = [scene("red", 500)];
+  return m;
+}
+
+it("作业没有封面地址时真实执行器不生成封面", async () => {
+  const red = await make("red", ".png", ["-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1"]);
+  const { result, outputDir } = await compose(small(), { red }, false);
+  expect(result.cover).toBeNull();
+  expect(await readdir(outputDir)).toEqual(["video.mp4"]);
+});
+
+it("超过矢量图限额的字幕在整文件读入内存前就拒绝", async () => {
+  const red = await make("red2", ".png", ["-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1"]);
+  const mark = join(dir, "huge-svg");
+  await writeFile(mark, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="white"/>'
+    + " ".repeat(9 * 1024 * 1024) + "</svg>");
+  const m = small();
+  m.scenes[0]!.captions = [{ start_ms: 0, end_ms: 500, svg: "mark", rect: { ...full } }];
+  await expect(compose(m, { red, mark })).rejects.toMatchObject({ code: "asset_too_large" });
+});
+
+it("位图像素超过上限时按头部尺寸拒绝，不整幅解码", async () => {
+  // 只有 IHDR 的 PNG：声明 9000×9000，文件只有几十字节。
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4), crc = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(9000, 0);
+  ihdr.writeUInt32BE(9000, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const red = join(dir, "huge-png");
+  await writeFile(red, Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IEND", Buffer.alloc(0)),
+  ]));
+  await expect(compose(small(), { red })).rejects.toMatchObject({ code: "asset_too_large" });
+});

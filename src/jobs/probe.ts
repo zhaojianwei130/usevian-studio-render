@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { promisify } from "node:util";
 import { colorFields, streamColor, type ColorTags } from "../executor/color.ts";
 import { ffprobeBin } from "../lib/ffmpeg-path.ts";
 import { JobError } from "./protocol.ts";
+import { runMedia } from "../lib/media-process.ts";
 
 interface Stream extends ColorTags {
   codec_type: string;
@@ -24,7 +23,7 @@ function rate(value?: string) {
 export async function probe(path: string, signal: AbortSignal) {
   try {
     // 素材来自作业，禁止探测器通过播放列表等间接读取其他文件或网络地址。
-    const { stdout } = await promisify(execFile)(ffprobeBin(), [
+    const { stdout } = await runMedia(ffprobeBin(), [
       "-v", "error", "-protocol_whitelist", "file",
       "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpeg,mpegts,ogg,wav,mp3,aac,flac,png_pipe,jpeg_pipe,webp_pipe,gif",
       "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate," + colorFields,

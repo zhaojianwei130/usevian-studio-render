@@ -13,8 +13,9 @@ type Frames = {
 // 每个图层只探测一次，三个分段共用同一份显示时间戳，兼容 B 帧和可变帧率。
 export async function timestamps(path: string, layer: Playback, duration: number, signal: AbortSignal) {
   const end = Math.ceil(sourceTime(layer, duration)) + 1000;
+  // 取帧时间相对视频流起点，探测区间也必须相对起点；写绝对终点时，起始时间戳不为零的素材会少读甚至读不到帧。
   const info: Frames = await probe(path, [
-    "-select_streams", "v:0", "-read_intervals", `%${end / 1000}`,
+    "-select_streams", "v:0", "-read_intervals", `%+${end / 1000}`,
     "-show_entries", `stream=time_base,start_pts,pix_fmt,${colorFields}:frame=best_effort_timestamp`,
   ], signal);
   const stream = info.streams[0]!;

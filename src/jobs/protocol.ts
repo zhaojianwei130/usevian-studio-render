@@ -112,6 +112,7 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
   }
   const video = url(output_urls.video, "output_urls.video");
   const cover = output_urls.cover === undefined ? undefined : url(output_urls.cover, "output_urls.cover");
+  distinctOutputs(video, cover);
   if (kind === "transcode") {
     onlyKeys(value, ["job_id", "render_id", "kind", "callback_url", "callback_token", "timeout_ms",
       "asset_urls", "output_urls", "transcode"], "转码作业");
@@ -123,6 +124,11 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
   const manifest_url = url(value.manifest_url, "manifest_url");
   for (const address of Object.values(output_urls)) url(address, "output_urls");
   return { ...base, kind, manifest_url, output_urls: { video, cover } };
+}
+
+// 视频和封面写到同一个上传地址时，后传的封面会覆盖成片，回调却仍按视频报成功。
+function distinctOutputs(video: string, cover: string | undefined) {
+  check(cover === undefined || cover !== video, "output_urls 不能重复");
 }
 
 // 只使用固定文案，避免把网络错误、子进程参数或执行器异常里的凭据带出容器。

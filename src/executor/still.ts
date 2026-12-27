@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { JobError } from "../jobs/protocol.ts";
 import { readAigc, writeAigc } from "../lib/png-text.ts";
 import { ManifestError } from "../manifest/errors.ts";
 import { ffmpeg, load, quiet } from "./local.ts";
 import type { Job } from "./types.ts";
 import { videoGraph } from "./video.ts";
+import { runMedia } from "../lib/media-process.ts";
 
 export async function renderStill(job: Job, atMs: number, prepareAssets?: (ids: Iterable<string>) => Promise<void>) {
   const { signal, outputDir } = job;
@@ -35,7 +34,7 @@ export async function renderStill(job: Job, atMs: number, prepareAssets?: (ids: 
       const frame = join(dir, "frame.png");
       // 复用成片的色度抽样，再按成片的矩阵和范围还原成显示用 RGB。
       await writeFile(script, graph.script + ";\n[out]scale=in_color_matrix=bt709:in_range=tv,format=rgb24[png]", { signal });
-      await promisify(execFile)(ffmpeg(), [
+      await runMedia(ffmpeg(), [
         ...quiet, ...graph.args, "-filter_complex_threads", "1", "-filter_complex_script", script,
         "-map", "[png]", "-map_metadata", "-1", "-frames:v", "1", "-c:v", "png", "-update", "1", frame,
       ], { signal });

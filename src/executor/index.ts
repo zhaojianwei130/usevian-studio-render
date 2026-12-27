@@ -1,16 +1,15 @@
-import { execFile } from "node:child_process";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { cpus } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import sharp from "sharp";
+import { JobError } from "../jobs/protocol.ts";
 import { ManifestError } from "../manifest/errors.ts";
 import { mixAudio } from "./audio.ts";
 import { ffmpeg, load, quiet, type Render } from "./local.ts";
 import type { ComposeExecutor, Job } from "./types.ts";
 import { videoGraph, segments, type Segment } from "./video.ts";
+import { runMedia } from "../lib/media-process.ts";
 
-const run = promisify(execFile);
 
 // 基准采集器需要区分没有日志、读数全回绕和有效的零。普通毫秒回调不接收回绕值。
 export function parseBenchmarkAll(stderr: string, onTiming: Job["onTiming"], onBenchmark?: Job["onBenchmark"]) {
@@ -38,7 +37,7 @@ async function encodePart(r: TimedRender, graph: ReturnType<typeof videoGraph>, 
   const { args, script } = await graph(part, signal);
   await writeFile(file + ".txt", script, { signal });
   const benchmark = r.onTiming || r.onBenchmark;
-  const { stderr } = await run(ffmpeg(), [
+  const { stderr } = await runMedia(ffmpeg(), [
     ...quiet, ...(benchmark ? ["-loglevel", "info", "-nostats", "-benchmark_all"] : []),
     ...args, "-filter_complex_threads", "1", "-filter_complex_script", file + ".txt", "-map", "[out]",
     "-r", String(fps), "-fps_mode", "cfr", "-frames:v", String(part.end - part.first),
@@ -110,7 +109,7 @@ async function mux(r: Render, list: string, audio: string, file: string, audible
     ...(audible ? ["apad=whole_len=19200", `loudnorm=I=${m.output.loudness_lufs}:TP=-1.5:LRA=11`] : []),
     "aresample=48000", `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`,
   ];
-  await run(ffmpeg(), [
+  await runMedia(ffmpeg(), [
     ...quiet, "-f", "concat", "-safe", "1", "-i", list,
     "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", audio,
     "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:v", "copy",
@@ -126,7 +125,7 @@ async function cover(r: Render, video: string, file: string) {
   const ms = m.extras.cover_at_ms;
   const k = ms === null ? Math.min(fps, Math.floor(timing.frames / 2))
     : Math.min(timing.frames - 1, Math.floor(ms * fps / 1000));
-  const { stdout } = await run(ffmpeg(), [
+  const { stdout } = await runMedia(ffmpeg(), [
     ...quiet, "-i", video, "-vf", `select=eq(n\\,${k}),scale=in_color_matrix=bt709:in_range=tv`, "-frames:v", "1",
     "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
   ], { signal, encoding: "buffer", maxBuffer: width * height * 3 });
@@ -149,14 +148,18 @@ async function compose(job: Job) {
     start = performance.now();
     await mux(r, list, audio, mp4, audible);
     r.onTiming?.("encode", performance.now() - start);
-    start = performance.now();
-    await cover(r, mp4, jpg);
-    job.onTiming?.("cover", performance.now() - start);
+    // 没有封面上传地址时不抽帧也不编码，避免封面失败拖垮已经合成好的视频。
+    const needsCover = job.needsCover !== false;
+    if (needsCover) {
+      start = performance.now();
+      await cover(r, mp4, jpg);
+      job.onTiming?.("cover", performance.now() - start);
+    }
     job.signal.throwIfAborted();
     const video = join(job.outputDir, "video.mp4");
-    const thumbnail = join(job.outputDir, "cover.jpg");
+    const thumbnail = needsCover ? join(job.outputDir, "cover.jpg") : null;
     await rename(mp4, video);
-    await rename(jpg, thumbnail);
+    if (thumbnail) await rename(jpg, thumbnail);
     job.onProgress(100);
     return { video, cover: thumbnail };
   } finally {
@@ -170,7 +173,7 @@ export const composeExecutor: ComposeExecutor = {
       return await compose(job);
     } catch (error) {
       job.signal.throwIfAborted();
-      if (error instanceof ManifestError) throw error;
+      if (error instanceof ManifestError || error instanceof JobError) throw error;
       // 不将外部命令的完整参数和本机路径带入失败回调。
       throw Object.assign(new Error("本地合成失败", { cause: error }), { code: "compose_failed" });
     }

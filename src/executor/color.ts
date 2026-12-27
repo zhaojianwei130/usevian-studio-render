@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { invalid } from "../manifest/errors.ts";
 import { ffmpegBin } from "../lib/ffmpeg-path.ts";
+import { runMedia } from "../lib/media-process.ts";
 
 export type ColorTags = {
   color_primaries?: string;
@@ -39,7 +38,7 @@ export function videoColors(signal: AbortSignal) {
       invalid(path, "unsupported_feature");
     }
     if (hdr) {
-      filters ??= promisify(execFile)(ffmpegBin(), ["-hide_banner", "-filters"], { signal }).then(r => r.stdout);
+      filters ??= runMedia(ffmpegBin(), ["-hide_banner", "-filters"], { signal }).then(r => r.stdout);
       const available = await filters;
       if (!/\bzscale\s+V->V/.test(available) || !/\btonemap\s+V->V/.test(available)) {
         invalid(path, "unsupported_feature");

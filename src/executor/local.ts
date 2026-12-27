@@ -1,17 +1,26 @@
-import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { promisify } from "node:util";
 import { JobError } from "../jobs/protocol.ts";
 import { ffmpegBin, ffprobeBin } from "../lib/ffmpeg-path.ts";
 import { invalid } from "../manifest/errors.ts";
 import { validateManifest } from "../manifest/validate.ts";
 import { colorFields, streamColor, type ColorTags } from "./color.ts";
 import type { Job } from "./types.ts";
+import { runMedia } from "../lib/media-process.ts";
 
-const run = promisify(execFile);
 export { ffmpegBin as ffmpeg };
 export const quiet = ["-hide_banner", "-loglevel", "error", "-nostdin"];
+
+// 下载限额按视频素材定（默认 2 GiB），但清单和矢量图要整文件读进内存解析，位图要整幅解码，
+// 只靠下载限额会在解析阶段耗尽容器内存、连终态回调都发不出去，所以按类型单独限额。
+export const manifestMaxBytes = 8 * 1024 ** 2;
+const fileMaxBytes: Partial<Record<string, number>> = { svg: 8 * 1024 ** 2, image: 64 * 1024 ** 2 };
+// 约 6700 万像素（8192×8192），RGBA 解码后约 256 MiB；手机原图和 8K 位图都在范围内。
+export const imageMaxPixels = 8192 * 8192;
+
+async function within(path: string, limit: number | undefined) {
+  if (limit !== undefined && (await stat(path)).size > limit) throw new JobError("asset_too_large");
+}
 // 下载的文件没有扩展名。只探测自包含媒体，禁止清单、分段播放列表及远程协议。
 export const localInput = [
   "-protocol_whitelist", "file", "-format_whitelist",
@@ -25,7 +34,7 @@ const callbackInput = [
 ];
 
 async function readProbe(path: string, args: string[], signal: AbortSignal, input: string[], maxBuffer: number) {
-  const { stdout } = await run(ffprobeBin(), [
+  const { stdout } = await runMedia(ffprobeBin(), [
     "-v", "error", ...input, ...args, "-of", "json", path,
   ], { signal, maxBuffer });
   return JSON.parse(stdout);
@@ -102,7 +111,9 @@ export async function load(job: Job, prepare?: (plan: ReturnType<typeof validate
     }
     return actual;
   }
-  const json = await readFile(await local(manifestPath), { signal, encoding: "utf8" });
+  const manifestFile = await local(manifestPath);
+  await within(manifestFile, manifestMaxBytes);
+  const json = await readFile(manifestFile, { signal, encoding: "utf8" });
   let raw: unknown;
   try { raw = JSON.parse(json); } catch { invalid("$", "invalid_json"); }
   const plan = validateManifest(raw);
@@ -112,6 +123,7 @@ export async function load(job: Job, prepare?: (plan: ReturnType<typeof validate
   for (const [id, at] of plan.references) {
     if (!Object.hasOwn(assetPaths, id) || !assetPaths[id]) invalid(at, "missing_asset");
     paths[id] = await local(assetPaths[id]!);
+    await within(paths[id], fileMaxBytes[plan.manifest.assets[id]!.type]);
   }
   await mkdir(outputDir, { recursive: true });
   if ((await realpath(outputDir)) !== join(root, basename(outputDir))) {

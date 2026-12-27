@@ -9,7 +9,8 @@ import { lookup, selectFrames, timestamps } from "./decoder.ts";
 import { graphics } from "./graphics.ts";
 import { playback, type Layer } from "./layers.ts";
 import { masks } from "./masks.ts";
-import { localInput, type Render } from "./local.ts";
+import { imageMaxPixels, localInput, type Render } from "./local.ts";
+import { JobError } from "../jobs/protocol.ts";
 
 export type Segment = { first: number; end: number; scenes: number[] };
 
@@ -30,9 +31,11 @@ export function segments({ manifest: m, timing }: Render) {
 
 async function picture(r: Render, id: string, file: string) {
   const input = await readFile(r.paths[id]!, { signal: r.signal });
-  const image = sharp(input);
+  const image = sharp(input, { limitInputPixels: imageMaxPixels });
   const meta = await image.metadata();
   if (meta.format === "svg") invalid(r.references.get(id)!, "asset_type_mismatch");
+  // 解码前按头部尺寸拒绝超大位图，避免整幅像素和中间结果撑爆内存。
+  if ((meta.width ?? 0) * (meta.height ?? 0) > imageMaxPixels) throw new JobError("asset_too_large");
   // 将不带扩展名的位图统一解码为本作业生成的 PNG，不向额外的解复用器开放素材。
   await image.toColourspace("srgb").png().toFile(file);
   return { file, opaque: !meta.hasAlpha };

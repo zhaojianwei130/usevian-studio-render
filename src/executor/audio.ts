@@ -1,32 +1,51 @@
-import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { promisify } from "node:util";
 import { shown } from "../manifest/timeline.ts";
 import { playback } from "./layers.ts";
 import { ffmpeg, localInput, probe, quiet, type Render } from "./local.ts";
+import { runMedia } from "../lib/media-process.ts";
 
-const run = promisify(execFile);
 const gain = (db: number) => 10 ** (db / 20);
 
 // 统一成双声道浮点 PCM 后按采样混合。变速用重解释采样率，保留音高变化。
-async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1) {
+// origin 是源时间零点对应的 48 kHz 时间戳：给定时按时间戳对齐，前面缺的补静音、多出的裁掉。
+async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1, origin?: number) {
   const filters = [
-    "aresample=48000", `atrim=start_sample=${start}:end_sample=${start + Math.ceil(count * speed)}`,
+    origin === undefined ? "aresample=48000" : `aresample=48000:first_pts=${origin}`,
+    `atrim=start_sample=${start}:end_sample=${start + Math.ceil(count * speed)}`,
     `asetrate=${Math.round(48000 * speed)}`, "aresample=48000", `atrim=end_sample=${count}`,
   ];
-  const { stdout } = await run(ffmpeg(), [
+  const { stdout } = await runMedia(ffmpeg(), [
     ...quiet, ...localInput, "-i", path, "-map", "0:a:0", "-af", filters.join(","),
     "-ac", "2", "-f", "f32le", "pipe:1",
   ], { signal, encoding: "buffer", maxBuffer: count * 8 + 8192 });
   return new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
 }
 
+// 视频帧按视频流的起始时间戳定位（decoder.ts），原声也要从同一零点起算，
+// 否则音频流晚于或早于视频流开始时会整体错位。
+export async function decodeLayerAudio(path: string, signal: AbortSignal, count: number, start: number, speed: number) {
+  const info: { streams: { codec_type?: string; start_time?: string }[] } = await probe(path, [
+    "-show_entries", "stream=codec_type,start_time",
+  ], signal);
+  if (!info.streams.some(s => s.codec_type === "audio")) return null;
+  const video = Number(info.streams.find(s => s.codec_type === "video")?.start_time);
+  const origin = Number.isFinite(video) ? Math.round(video * 48000) : 0;
+  return decode(path, signal, count, start, speed, origin);
+}
+
 export function duckEnvelope(count: number, ranges: [number, number][]) {
   const envelope = new Float32Array(count);
   const ramp = 150 * 48;
+  // 重叠或相接的配音先合并成一段：区间并集的包络与逐段取最大值相同，
+  // 计算量只和总时长有关，不会因为大量重叠配音逐条重复遍历而长时间阻塞事件循环。
+  const merged: [number, number][] = [];
+  for (const [a, b] of ranges.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
+    const last = merged.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
   // 相邻配音的斜坡取较深者，重叠部分只压低一次。
-  for (const [a, b] of ranges) {
-    if (b <= a) continue;
+  for (const [a, b] of merged) {
     for (let i = Math.max(0, a - ramp); i < Math.min(count, b + ramp); i++) {
       envelope[i] = Math.max(envelope[i]!, Math.min(1, 1 + (i - a) / ramp, 1 + (b - i) / ramp));
     }
@@ -43,7 +62,9 @@ export async function mixAudio({ manifest: m, timing, paths, signal }: Render, f
     if (asset.type !== "audio") throw new Error("需要音频资产");
     return asset.duration_ms * 48;
   }
-  const duck = duckEnvelope(count, voice.map(v => [v.start_ms * 48, v.start_ms * 48 + samples(v.asset)]));
+  // 只有音乐会被闪避，没有音乐时不必计算包络。
+  const duck = music.length ? duckEnvelope(count, voice.map(v => [v.start_ms * 48, v.start_ms * 48 + samples(v.asset)]))
+    : new Float32Array(0);
 
   function add(pcm: Float32Array, start: number, length: number, volume: (i: number) => number) {
     if (!pcm.length) return;
@@ -80,12 +101,10 @@ export async function mixAudio({ manifest: m, timing, paths, signal }: Render, f
     for (const item of scene.layers) {
       const layer = playback(item);
       if (layer.volume_db === null || m.assets[layer.asset]!.type !== "video") continue;
-      const path = paths[layer.asset]!;
-      const audio = await probe(path, ["-select_streams", "a:0", "-show_entries", "stream=index"], signal);
-      if (!audio.streams.length) continue;
       const length = Math.min(duration, shown(layer) * 48);
       if (!length) continue;
-      const pcm = await decode(path, signal, length, layer.in_ms * 48, layer.speed);
+      const pcm = await decodeLayerAudio(paths[layer.asset]!, signal, length, layer.in_ms * 48, layer.speed);
+      if (!pcm) continue;
       const level = gain(layer.volume_db);
       add(pcm, timing.starts_ms[index]! * 48, pcm.length / 2, i =>
         level * Math.min(1, incoming ? i / incoming : 1, outgoing ? (duration - i) / outgoing : 1));

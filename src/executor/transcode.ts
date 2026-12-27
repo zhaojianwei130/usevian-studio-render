@@ -1,12 +1,10 @@
-import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { JobError, type TranscodeOptions } from "../jobs/protocol.ts";
 import { buildVideoFramingFilter, DEFAULT_VIDEO_FRAMING } from "../lib/video-framing.ts";
 import { ffmpeg, localInput, probe, quiet } from "./local.ts";
+import { runMedia } from "../lib/media-process.ts";
 
-const run = promisify(execFile);
 const modes = { crop: "crop", blur_fill: "blur", pad: "fit" } as const;
 
 interface Stream {
@@ -99,7 +97,7 @@ async function encode(source: string, video: string, options: TranscodeOptions, 
         ...(input.comment !== undefined ? ["-metadata", "comment=" + input.comment] : []),
         "-movflags", "+faststart", video);
     }
-    await run(ffmpeg(), args, { signal });
+    await runMedia(ffmpeg(), args, { signal });
   }
 
   await encodePass(0);
@@ -123,7 +121,7 @@ async function extractCover(video: string, cover: string, at: number, signal: Ab
   const fps = rate(stream.avg_frame_rate);
   const frame = Math.min(Number(stream.nb_frames) - 1, Math.floor(at * fps / 1000));
   const start = Math.floor(frame * 1000 / fps);
-  await run(ffmpeg(), [
+  await runMedia(ffmpeg(), [
     ...quiet, ...localInput, "-ss", start + "ms", "-i", video,
     "-frames:v", "1", "-q:v", "2", "-update", "1", cover,
   ], { signal });
