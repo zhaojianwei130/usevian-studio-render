@@ -32,13 +32,14 @@ export async function decodeLayerAudio(path: string, signal: AbortSignal, count:
   if (!audio) return null;
   const video = Number(info.streams.find(s => s.codec_type === "video")?.start_time);
   const origin = Number.isFinite(video) ? Math.round(video * 48000) : 0;
-  // 对齐点直接设在所需区间的起点：只补区间内缺的静音，音轨晚开始很久也不会先生成整段时间差的静音。
-  // 音轨在所需区间之后才开始时不解码，原声留空。
   const first = Number(audio.start_time);
-  if (Number.isFinite(first) && Math.round(first * 48000) - origin >= start + Math.ceil(count * speed)) {
-    return new Float32Array(0);
-  }
-  return decode(path, signal, count, 0, speed, origin + start);
+  const offset = Number.isFinite(first) ? Math.round(first * 48000) - origin : 0;
+  // 音轨在所需区间之后才开始时不解码，原声留空。
+  if (offset >= start + Math.ceil(count * speed)) return new Float32Array(0);
+  // 只跳过剪入点之前没有音频的空白，避免先补整段静音再裁掉。
+  // 有音频的部分交给 atrim 按采样裁剪，first_pts 的时间补偿可能忽略 1 毫秒的小偏移。
+  const skipSilence = Math.min(start, Math.max(0, offset));
+  return decode(path, signal, count, start - skipSilence, speed, origin + skipSilence);
 }
 
 export function duckEnvelope(count: number, ranges: [number, number][]) {
