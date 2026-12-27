@@ -11,22 +11,18 @@ import { ffmpegBin } from "../ffmpeg-path.ts";
 import { fixture, scene } from "./manifest-fixtures.ts";
 
 // 只替换分段的 stderr，让固定日志经过执行器现有的解析和单位转换。
-vi.mock("node:child_process", async importOriginal => {
-  const { promisify } = await import("node:util");
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const run = promisify(actual.execFile);
+vi.mock("../media-process.ts", async importOriginal => {
+  const actual = await importOriginal<typeof import("../media-process.ts")>();
   const log = `bench: 1 user 2 sys 1200 real decode_video 0:0
 bench: 3 user 4 sys 27808000 real encode_video 0.0
 bench: 1 user 0 sys 18446744073709551615 real flush_video 0.0
 [Parsed_bench_2 @ 0xabc] t:0.013000 avg:0.013000 max:0.013000 min:0.013000`;
   return {
     ...actual,
-    execFile: Object.assign(vi.fn(actual.execFile), {
-      [promisify.custom]: async (file: string, args: string[], options = {}) => {
-        const result = await run(file, args, options);
-        return args.includes("-benchmark_all") ? { ...result, stderr: log } : result;
-      },
-    }),
+    async runMedia(...args: Parameters<typeof actual.runMedia>) {
+      const result = await actual.runMedia(...args);
+      return args[1].includes("-benchmark_all") ? { ...result, stderr: log } : result;
+    },
   };
 });
 
