@@ -1,6 +1,6 @@
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
+import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "fs/promises";
 import { dirname, extname, join } from "path";
 import { promisify } from "util";
 import { buildAigcMetadataArgv } from "./compliance-metadata.ts";
@@ -280,16 +280,19 @@ export async function renderMastering(input: {
   analysis: MasteringAnalysis;
   options: MasteringOptions;
 }): Promise<string> {
+  // missing/../原片 只有建好目录才能被 stat 识别。临时文件和备份也要落在实际发布目录。
+  const parent = dirname(input.outputPath);
+  await mkdir(parent, { recursive: true });
+  const directory = await realpath(parent);
   // 输入输出是同一文件（含硬链接）时 FFmpeg 会拒绝原地编辑，旧实现随后删除输出，等于删掉原视频。
   // 输入视频可能没有常规扩展名，配套文件也不能替换它。
   for (const target of [input.outputPath, `${input.outputPath}.mastering.json`, `${input.outputPath}.timeline.json`]) {
     if (await sameFile(input.videoPath, target)) throw new Error("本地精修的输出不能覆盖原视频");
   }
-  await mkdir(dirname(input.outputPath), { recursive: true });
   // 先写同目录的临时文件，校验通过再替换目标；失败时只删本次创建的临时文件，已有成片保持不变。
   // 临时名用短前缀加 UUID，长的合法输出名再追加配套后缀也不会超过文件名长度上限。
   const tag = randomUUID();
-  const partial = join(dirname(input.outputPath), `.master-${tag}${extname(input.outputPath)}`);
+  const partial = join(directory, `.master-${tag}${extname(input.outputPath)}`);
   const args = buildMasteringArgs({
     ...input,
     outputPath: partial,
@@ -321,7 +324,7 @@ export async function renderMastering(input: {
       // 空来源也要备份旧时间轴，发布成功后移除，失败时与原成片一起恢复。
       [timelineInfo ? timeline : null, `${input.outputPath}.timeline.json`],
       [partial, input.outputPath],
-    ], tag);
+    ], tag, directory);
     return input.outputPath;
   } catch (error) {
     await Promise.all([partial, `${partial}.timeline.json`, `${partial}.mastering.json`]
@@ -331,7 +334,7 @@ export async function renderMastering(input: {
 }
 
 // 依次把临时文件换到目标位置。已有目标先改名备份；中途失败时撤回已换上的文件并还原备份，全部成功再删备份。
-async function publish(pairs: [from: string | null, to: string][], tag: string) {
+async function publish(pairs: [from: string | null, to: string][], tag: string, directory: string) {
   // 目标是目录等非普通文件时直接拒绝，不能把它当成旧文件备份、替换后再删除。
   for (const [, to] of pairs) {
     const info = await lstat(to).catch((error: NodeJS.ErrnoException) => {
@@ -343,7 +346,7 @@ async function publish(pairs: [from: string | null, to: string][], tag: string) 
   const steps: { to: string; backup: string | null; placed: boolean }[] = [];
   try {
     for (const [i, [from, to]] of pairs.entries()) {
-      const step = { to, backup: join(dirname(to), `.master-${tag}-backup-${i}`) as string | null, placed: false };
+      const step = { to, backup: join(directory, `.master-${tag}-backup-${i}`) as string | null, placed: false };
       await rename(to, step.backup!).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
         step.backup = null;

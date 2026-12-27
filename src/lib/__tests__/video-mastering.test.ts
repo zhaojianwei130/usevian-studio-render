@@ -216,6 +216,19 @@ describe("video mastering FFmpeg integration", () => {
     expect((await readFile(videoPath)).equals(await readFile(source))).toBe(true);
   });
 
+  it.each(["", ".mastering.json", ".timeline.json"])("建目录后才指向原片的目标也必须拒绝，后缀为 %s", async suffix => {
+    const name = `alias${suffix}.mp4`;
+    const videoPath = join(directory, name + suffix);
+    await copyFile(source, videoPath);
+    // 保留未创建的路径分量，join 会提前消去它和后面的 ..。
+    const outputPath = `${directory}/missing${suffix}/../${name}`;
+    await expect(renderMastering({
+      videoPath, outputPath, contentId: "test-project", analysis: await analyzeMastering(source),
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow(/原视频/);
+    expect((await readFile(videoPath)).equals(await readFile(source))).toBe(true);
+  });
+
   it("accepts a long but valid output name", async () => {
     const analysis = await analyzeMastering(source);
     const output = join(directory, "m".repeat(200) + ".mp4");
