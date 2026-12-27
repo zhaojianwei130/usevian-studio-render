@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { crc32 } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { decodeLayerAudio, duckEnvelope } from "../../executor/audio.ts";
 import { timestamps } from "../../executor/decoder.ts";
@@ -68,7 +68,8 @@ it("合并区间后的包络与逐段取最大值一致", () => {
 
 it("视频流起始时间戳不为零时，探测区间仍覆盖所需的源帧", async () => {
   const path = await make("offset-ts", ".ts", [
-    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-c:v", "libx264", "-output_ts_offset", "6.4",
+    // 关掉 B 帧：这里只验证时间原点，探测按包时间戳截止时 B 帧重排会让帧数随编码器变化。
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-c:v", "libx264", "-bf", "0", "-output_ts_offset", "6.4",
   ]);
   const layer = playback(scene("v", 1000).layers[0]!);
   const { times } = await timestamps(path, layer, 1000, new AbortController().signal);
@@ -95,7 +96,32 @@ it("原声按视频流起点对齐：音频早开始时裁掉视频起点之前�
     "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
   ]);
   const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!;
+  expect(pcm.length).toBe(96000);
+  expect(firstSound(pcm)).toBeGreaterThanOrEqual(0);
   expect(firstSound(pcm)).toBeLessThanOrEqual(2);
+});
+
+it("原声对齐：音视频都从非零时间戳开始时不丢开头", async () => {
+  const path = await make("both-offset", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-f", "lavfi", "-i", "sine=f=440:d=2:r=48000",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le", "-output_ts_offset", "2",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!;
+  expect(pcm.length).toBe(96000);
+  expect(firstSound(pcm)).toBeGreaterThanOrEqual(0);
+  expect(firstSound(pcm)).toBeLessThanOrEqual(2);
+});
+
+it("原声对齐：非 48 kHz 音轨按统一后的采样序号对齐", async () => {
+  // 视频从 500 毫秒开始，44.1 kHz 音轨前 750 毫秒静音：源时间 250 毫秒处应出声。
+  const path = await make("rate-44100", ".mkv", [
+    "-itsoffset", "0.5", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=0.75[s];sine=f=440:d=2:r=44100[t];[s][t]concat=n=2:v=0:a=1",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!;
+  expect(pcm.length).toBe(96000);
+  expect(Math.abs(firstSound(pcm) - 12000)).toBeLessThanOrEqual(3);
 });
 
 it("没有音轨的视频不解码原声", async () => {
@@ -103,8 +129,15 @@ it("没有音轨的视频不解码原声", async () => {
   expect(await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1)).toBeNull();
 });
 
-async function compose(m: Manifest, assetPaths: Record<string, string>, needsCover?: boolean) {
+async function compose(m: Manifest, sources: Record<string, string>, needsCover?: boolean) {
   const work = await mkdtemp(join(dir, "job-"));
+  // 执行器只接受作业目录里的素材，先复制进来，不放宽生产路径检查。
+  await mkdir(join(work, "assets"));
+  const assetPaths: Record<string, string> = {};
+  for (const [id, source] of Object.entries(sources)) {
+    assetPaths[id] = join(work, "assets", id);
+    await copyFile(source, assetPaths[id]);
+  }
   const manifestPath = join(work, "manifest.json");
   await writeFile(manifestPath, JSON.stringify(m));
   const outputDir = join(work, "out");
@@ -138,7 +171,7 @@ it("超过矢量图限额的字幕在整文件读入内存前就拒绝", async (
 });
 
 it("位图像素超过上限时按头部尺寸拒绝，不整幅解码", async () => {
-  // 只有 IHDR 的 PNG：声明 9000×9000，文件只有几十字节。
+  // 有效的 9000×9000 一位灰度 PNG：像素数据压缩后只有几十 KiB，超过上限但不是坏文件。
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data]);
     const length = Buffer.alloc(4), crc = Buffer.alloc(4);
@@ -149,10 +182,12 @@ it("位图像素超过上限时按头部尺寸拒绝，不整幅解码", async (
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(9000, 0);
   ihdr.writeUInt32BE(9000, 4);
-  ihdr.set([8, 2, 0, 0, 0], 8);
+  ihdr.set([1, 0, 0, 0, 0], 8);
+  const row = Buffer.alloc(1 + Math.ceil(9000 / 8));
+  const pixels = deflateSync(Buffer.concat(Array.from({ length: 9000 }, () => row)));
   const red = join(dir, "huge-png");
   await writeFile(red, Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IEND", Buffer.alloc(0)),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0)),
   ]));
   await expect(compose(small(), { red })).rejects.toMatchObject({ code: "asset_too_large" });
 });

@@ -1,5 +1,5 @@
 import { execFile } from "child_process";
-import { copyFile, link, mkdtemp, readFile, readdir, rm, writeFile } from "fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { promisify } from "util";
@@ -152,6 +152,20 @@ describe("video mastering FFmpeg integration", () => {
     const before = await readdir(directory);
     await expect(renderMastering({
       videoPath: broken, outputPath: output, contentId: "test-project", analysis,
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow();
+    expect(await readFile(output, "utf8")).toBe("previous master");
+    expect(await readdir(directory)).toEqual(before);
+  }, 30_000);
+
+  it("keeps the existing output when the mastering record cannot be written", async () => {
+    const analysis = await analyzeMastering(source);
+    const output = join(directory, "blocked.mp4");
+    await writeFile(output, "previous master");
+    await mkdir(`${output}.mastering.json`);
+    const before = await readdir(directory);
+    await expect(renderMastering({
+      videoPath: source, outputPath: output, contentId: "test-project", analysis,
       options: { normalizeAudio: true, deflicker: false },
     })).rejects.toThrow();
     expect(await readFile(output, "utf8")).toBe("previous master");

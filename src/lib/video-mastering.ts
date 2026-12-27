@@ -299,14 +299,18 @@ export async function renderMastering(input: {
       maxBuffer: 32 * 1024 * 1024,
     }));
     if (!(await validateMediaFile(partial, "video"))) throw new Error("本地精修结果校验失败，原成片保持不变");
-    await rename(partial, input.outputPath);
-    await Promise.all([
-      copyFile(`${input.videoPath}.timeline.json`, `${input.outputPath}.timeline.json`).catch(() => undefined),
-      writeFile(`${input.outputPath}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8"),
+    // 配套文件也先写临时文件。必需的精修记录先落位，成片最后替换：任何一步失败，原成片都还在。
+    const [hasTimeline] = await Promise.all([
+      copyFile(`${input.videoPath}.timeline.json`, `${partial}.timeline.json`).then(() => true, () => false),
+      writeFile(`${partial}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8"),
     ]);
+    await rename(`${partial}.mastering.json`, `${input.outputPath}.mastering.json`);
+    if (hasTimeline) await rename(`${partial}.timeline.json`, `${input.outputPath}.timeline.json`);
+    await rename(partial, input.outputPath);
     return input.outputPath;
   } catch (error) {
-    await rm(partial, { force: true }).catch(() => undefined);
+    await Promise.all([partial, `${partial}.timeline.json`, `${partial}.mastering.json`]
+      .map(path => rm(path, { force: true }).catch(() => undefined)));
     throw error;
   }
 }

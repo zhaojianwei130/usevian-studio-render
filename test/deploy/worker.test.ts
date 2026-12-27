@@ -472,6 +472,19 @@ describe("宿主按实例申请全局名额", () => {
     expect((await second.submit()).status).toBe(202);
   });
 
+  it("时限配置调小后复用容器转发失败，预留也不短于在途作业的回收时间", async () => {
+    const slots = coordinator("1");
+    const first = setup("1800000", slots, "A");
+    const second = setup("1800000", slots, "B");
+    expect((await first.submit()).status).toBe(202);
+    first.env.JOB_TIMEOUT_MS = "60000";
+    vi.setSystemTime(1000);
+    first.run.mockRejectedValueOnce(new Error("转发中断"));
+    expect((await first.submit()).status).toBe(503);
+    vi.setSystemTime(1_800_000 + graceMs - 1);
+    expect((await second.submit()).status).toBe(429);
+  });
+
   it("SIGTERM 后的强制销毁宽限覆盖终态回调最坏耗时、在途进度和子进程退出", () => {
     expect(graceMs).toBeGreaterThanOrEqual(terminalCallbackBudgetMs + progressCallbackBudgetMs + killGraceMs + 10_000);
   });
