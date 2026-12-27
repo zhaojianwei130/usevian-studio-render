@@ -168,6 +168,29 @@ it("原声剪掉 1 毫秒时精确移除 48 个采样，不受重采样补偿阈
   expect(firstSound(pcm)).toBe(4753);
 });
 
+it("原声晚于剪入点 1 毫秒时精确补齐 48 个静音采样", async () => {
+  const path = await make("sample-delay", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+    "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=f=440:d=1:r=48000",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 24000, 499 * 48, 1))!;
+  expect(pcm.length).toBe(48000);
+  // 正弦波的第 0 个采样为零。
+  expect(firstSound(pcm)).toBe(49);
+});
+
+it("音轨早于视频 1 毫秒时也精确裁掉 48 个采样", async () => {
+  const path = await make("sample-early", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1",
+    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.1[s];sine=f=440:d=1:r=48000[t];[s][t]concat=n=2:v=0:a=1",
+    "-map", "0", "-map", "1", "-c:v", "libx264",
+    "-vf", "settb=1/1000,setpts=PTS+1", "-enc_time_base:v", "1:1000", "-fps_mode:v", "passthrough", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 24000, 0, 1))!;
+  expect(firstSound(pcm)).toBe(4753);
+});
+
 it("原声对齐：从源时间中段取原声时只补区间内缺的静音", async () => {
   const path = join(dir, "late-audio");
   const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 12000, 1))!;

@@ -7,13 +7,15 @@ import { runMedia } from "../lib/media-process.ts";
 const gain = (db: number) => 10 ** (db / 20);
 
 // 统一成双声道浮点 PCM 后按采样混合。变速用重解释采样率，保留音高变化。
-// origin 是源时间零点（视频流起点）的绝对 48 kHz 采样序号：给定时保留输入时间戳（-copyts）按它对齐，
-// 前面缺的补静音、多出的裁掉。不保留时间戳时 FFmpeg 会按所选流重新校正起点，MPEG-TS 和多音轨会错位。
+// origin 是音轨起点的绝对 48 kHz 采样序号，start 是剪入点相对音轨起点的采样数。
+// 保留输入时间戳，避免 FFmpeg 按所选流重新校正起点，导致 MPEG-TS 和多音轨错位。
 // first_pts 按输入采样率计数，先统一到 48 kHz 再对齐，非 48 kHz 素材才不会错位。
 async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1, origin?: number) {
+  const trim = Math.max(0, start);
   const filters = [
     "aresample=48000", ...(origin === undefined ? [] : [`aresample=48000:first_pts=${origin}`]),
-    `atrim=start_sample=${start}:end_sample=${start + Math.ceil(count * speed)}`,
+    ...(start < 0 ? [`adelay=delays=${-start}S:all=1`] : []),
+    `atrim=start_sample=${trim}:end_sample=${trim + Math.ceil(count * speed)}`,
     `asetrate=${Math.round(48000 * speed)}`, "aresample=48000", `atrim=end_sample=${count}`,
   ];
   const { stdout } = await runMedia(ffmpeg(), [
@@ -36,10 +38,8 @@ export async function decodeLayerAudio(path: string, signal: AbortSignal, count:
   const offset = Number.isFinite(first) ? Math.round(first * 48000) - origin : 0;
   // 音轨在所需区间之后才开始时不解码，原声留空。
   if (offset >= start + Math.ceil(count * speed)) return new Float32Array(0);
-  // 只跳过剪入点之前没有音频的空白，避免先补整段静音再裁掉。
-  // 有音频的部分交给 atrim 按采样裁剪，first_pts 的时间补偿可能忽略 1 毫秒的小偏移。
-  const skipSilence = Math.min(start, Math.max(0, offset));
-  return decode(path, signal, count, start - skipSilence, speed, origin + skipSilence);
+  // first_pts 的补偿可能忽略 1 毫秒的偏差。变速前按采样裁剪或只补剪入点之后的空白。
+  return decode(path, signal, count, start - offset, speed, origin + offset);
 }
 
 export function duckEnvelope(count: number, ranges: [number, number][]) {
