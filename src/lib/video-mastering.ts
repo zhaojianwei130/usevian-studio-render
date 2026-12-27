@@ -281,7 +281,10 @@ export async function renderMastering(input: {
   options: MasteringOptions;
 }): Promise<string> {
   // 输入输出是同一文件（含硬链接）时 FFmpeg 会拒绝原地编辑，旧实现随后删除输出，等于删掉原视频。
-  if (await sameFile(input.videoPath, input.outputPath)) throw new Error("本地精修的输出不能覆盖原视频");
+  // 输入视频可能没有常规扩展名，配套文件也不能替换它。
+  for (const target of [input.outputPath, `${input.outputPath}.mastering.json`, `${input.outputPath}.timeline.json`]) {
+    if (await sameFile(input.videoPath, target)) throw new Error("本地精修的输出不能覆盖原视频");
+  }
   await mkdir(dirname(input.outputPath), { recursive: true });
   // 先写同目录的临时文件，校验通过再替换目标；失败时只删本次创建的临时文件，已有成片保持不变。
   // 临时名用短前缀加 UUID，长的合法输出名再追加配套后缀也不会超过文件名长度上限。
@@ -301,13 +304,22 @@ export async function renderMastering(input: {
     }));
     if (!(await validateMediaFile(partial, "video"))) throw new Error("本地精修结果校验失败，原成片保持不变");
     // 配套文件也先写临时文件，再和成片一起发布；任何一步失败都整体撤回，原成片和原配套文件保持一致。
-    const [hasTimeline] = await Promise.all([
-      copyFile(`${input.videoPath}.timeline.json`, `${partial}.timeline.json`).then(() => true, () => false),
-      writeFile(`${partial}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8"),
-    ]);
+    // 只有来源缺少时间轴才允许省略。复制失败必须停止发布，且清理时不能还有写入在途。
+    const timeline = `${partial}.timeline.json`;
+    const sourceTimeline = `${input.videoPath}.timeline.json`;
+    const timelineInfo = await lstat(sourceTimeline).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (timelineInfo) {
+      if (!timelineInfo.isFile()) throw new Error("本地精修的来源时间轴不是普通文件");
+      await copyFile(sourceTimeline, timeline);
+    }
+    await writeFile(`${partial}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8");
     await publish([
       [`${partial}.mastering.json`, `${input.outputPath}.mastering.json`],
-      ...(hasTimeline ? [[`${partial}.timeline.json`, `${input.outputPath}.timeline.json`] as [string, string]] : []),
+      // 空来源也要备份旧时间轴，发布成功后移除，失败时与原成片一起恢复。
+      [timelineInfo ? timeline : null, `${input.outputPath}.timeline.json`],
       [partial, input.outputPath],
     ], tag);
     return input.outputPath;
@@ -319,7 +331,7 @@ export async function renderMastering(input: {
 }
 
 // 依次把临时文件换到目标位置。已有目标先改名备份；中途失败时撤回已换上的文件并还原备份，全部成功再删备份。
-async function publish(pairs: [from: string, to: string][], tag: string) {
+async function publish(pairs: [from: string | null, to: string][], tag: string) {
   // 目标是目录等非普通文件时直接拒绝，不能把它当成旧文件备份、替换后再删除。
   for (const [, to] of pairs) {
     const info = await lstat(to).catch((error: NodeJS.ErrnoException) => {
@@ -337,6 +349,7 @@ async function publish(pairs: [from: string, to: string][], tag: string) {
         step.backup = null;
       });
       steps.push(step);
+      if (from === null) continue;
       await rename(from, to);
       step.placed = true;
     }
@@ -354,7 +367,8 @@ async function sameFile(a: string, b: string) {
   try {
     const [x, y] = await Promise.all([stat(a), stat(b)]);
     return x.dev === y.dev && x.ino === y.ino;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }

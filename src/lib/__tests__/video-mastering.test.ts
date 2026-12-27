@@ -174,6 +174,48 @@ describe("video mastering FFmpeg integration", () => {
     expect(await readdir(directory)).toEqual(before);
   }, 30_000);
 
+  it("新来源没有时间轴时不沿用上一版成片的剪辑点", async () => {
+    const videoPath = join(directory, "import.mp4");
+    const outputPath = join(directory, "replace.mp4");
+    await copyFile(source, videoPath);
+    await writeFile(outputPath, "旧成片");
+    await writeFile(`${outputPath}.timeline.json`, JSON.stringify({ boundaries: [0.2] }));
+    await renderMastering({
+      videoPath, outputPath, contentId: "test-project", analysis: await analyzeMastering(videoPath),
+      options: { normalizeAudio: true, deflicker: false },
+    });
+    expect(await validateMediaFile(outputPath, "video")).toBe(true);
+    await expect(readFile(`${outputPath}.timeline.json`)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("读取来源时间轴失败时保留旧成片和配套文件", async () => {
+    const videoPath = join(directory, "invalid-timeline.mp4");
+    const outputPath = join(directory, "keep.mp4");
+    await copyFile(source, videoPath);
+    await mkdir(`${videoPath}.timeline.json`);
+    await writeFile(outputPath, "旧成片");
+    await writeFile(`${outputPath}.timeline.json`, "旧时间轴");
+    const before = await readdir(directory);
+    await expect(renderMastering({
+      videoPath, outputPath, contentId: "test-project", analysis: await analyzeMastering(source),
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow();
+    expect(await readFile(outputPath, "utf8")).toBe("旧成片");
+    expect(await readFile(`${outputPath}.timeline.json`, "utf8")).toBe("旧时间轴");
+    expect(await readdir(directory)).toEqual(before);
+  });
+
+  it("配套文件的目标与输入视频重合时也要保护原片", async () => {
+    const outputPath = join(directory, "collision.mp4");
+    const videoPath = `${outputPath}.mastering.json`;
+    await copyFile(source, videoPath);
+    await expect(renderMastering({
+      videoPath, outputPath, contentId: "test-project", analysis: await analyzeMastering(source),
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow(/原视频/);
+    expect((await readFile(videoPath)).equals(await readFile(source))).toBe(true);
+  });
+
   it("accepts a long but valid output name", async () => {
     const analysis = await analyzeMastering(source);
     const output = join(directory, "m".repeat(200) + ".mp4");

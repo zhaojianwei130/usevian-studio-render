@@ -52,11 +52,16 @@ export function duckEnvelope(count: number, ranges: [number, number][]) {
     if (last && a <= last[1]) last[1] = Math.max(last[1], b);
     else merged.push([a, b]);
   }
-  // 相邻配音的斜坡取较深者，重叠部分只压低一次。
-  for (const [a, b] of merged) {
-    for (let i = Math.max(0, a - ramp); i < Math.min(count, b + ramp); i++) {
-      envelope[i] = Math.max(envelope[i]!, Math.min(1, 1 + (i - a) / ramp, 1 + (b - i) / ramp));
+  // 两段之间越靠近哪一端，该端的闪避就越深。按空隙中点分界，避免密集短配音反复遍历相邻斜坡。
+  let left = 0;
+  for (const [index, [a, b]] of merged.entries()) {
+    const next = merged[index + 1];
+    const right = next ? Math.ceil((b + next[0]) / 2) : count;
+    const end = Math.min(count, right, b + ramp);
+    for (let i = Math.max(0, left, a - ramp); i < end; i++) {
+      envelope[i] = Math.min(1, 1 + (i - a) / ramp, 1 + (b - i) / ramp);
     }
+    left = right;
   }
   return envelope;
 }

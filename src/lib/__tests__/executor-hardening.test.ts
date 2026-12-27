@@ -53,6 +53,16 @@ it("大量重叠配音的闪避包络只按总时长计算，不长时间阻塞�
   expect(envelope[count - 1]).toBe(1);
 });
 
+it("密集短配音之间的空隙只计算一次闪避斜坡", () => {
+  // 每 2 毫秒有 1 毫秒配音，区间互不相交，但每个空隙都被约 150 个斜坡覆盖。
+  const ranges = Array.from({ length: 45_000 }, (_, i): [number, number] => [i * 96, i * 96 + 48]);
+  const start = performance.now();
+  const envelope = duckEnvelope(90 * 48000, ranges);
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(envelope[72]).toBeCloseTo(1 - 24 / 7200, 6);
+  expect(envelope[96]).toBe(1);
+});
+
 it("合并区间后的包络与逐段取最大值一致", () => {
   let seed = 7;
   const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;

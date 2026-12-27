@@ -24,11 +24,15 @@ const request = {
 
 it("转码只接收一份 source，拒绝清单、多余字段和缺少封面时间的上传请求", () => {
   expect(parseJob(request, false)).toMatchObject({ kind: "transcode", transcode: options });
-  const both = { video: url, cover: url };
+  // 两个上传目标要独立，否则缺少封面时间的反例会提前被地址去重拦截。
+  const both = { video: url + "/video", cover: url + "/cover" };
   expect(parseJob({
     ...request, output_urls: both,
     transcode: { ...options, height: 4096, crf: 30, audio_kbps: 320, cover_at_ms: 0, fps: 29.97 },
   }, false)).toMatchObject({ output_urls: both });
+  expect(() => parseJob({
+    ...request, output_urls: { video: url, cover: url }, transcode: { ...options, cover_at_ms: 0 },
+  }, false)).toThrow("output_urls");
   for (const fields of [
     { manifest_url: url }, { extra: 1 }, { asset_urls: {} }, { asset_urls: { other: url } },
     { asset_urls: { source: url, other: url } }, { asset_urls: { source: "http://127.0.0.1" } },
