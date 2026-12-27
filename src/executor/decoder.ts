@@ -5,23 +5,25 @@ import { probe } from "./local.ts";
 
 type Playback = ReturnType<typeof playback>;
 
-type Frames = {
-  streams: (ColorTags & { time_base: string; start_pts?: number; pix_fmt: string })[];
-  frames: { best_effort_timestamp: number }[];
-};
+type VideoStream = ColorTags & { time_base: string; start_pts?: number; pix_fmt: string };
 
-// 每个图层只探测一次，三个分段共用同一份显示时间戳，兼容 B 帧和可变帧率。
+// 每个图层只扫描一次帧，三个分段共用同一份显示时间戳，兼容 B 帧和可变帧率。
 export async function timestamps(path: string, layer: Playback, duration: number, signal: AbortSignal) {
   const end = Math.ceil(sourceTime(layer, duration)) + 1000;
-  // 取帧时间相对视频流起点，探测区间也必须相对起点；写绝对终点时，起始时间戳不为零的素材会少读甚至读不到帧。
-  const info: Frames = await probe(path, [
-    "-select_streams", "v:0", "-read_intervals", `%+${end / 1000}`,
-    "-show_entries", `stream=time_base,start_pts,pix_fmt,${colorFields}:frame=best_effort_timestamp`,
+  // 流复制剪切可能保留显示起点之前的解码包。%+ 从首包计时，会把预滚也算进探测时长。
+  const { streams }: { streams: VideoStream[] } = await probe(path, [
+    "-select_streams", "v:0", "-show_entries", `stream=time_base,start_pts,pix_fmt,${colorFields}`,
   ], signal);
-  const stream = info.streams[0]!;
+  const stream = streams[0]!;
   const [num, den] = stream.time_base.split("/").map(Number);
   const start = stream.start_pts ?? 0;
-  const times = info.frames.map(f => (f.best_effort_timestamp - start) * num! * 1000 / den!);
+  // 只指定绝对终点，从文件开头解码，保留取帧所需的帧序号。
+  const until = start * num! / den! + end / 1000;
+  const { frames }: { frames: { best_effort_timestamp: number }[] } = await probe(path, [
+    "-select_streams", "v:0", "-read_intervals", `%${until.toFixed(6)}`,
+    "-show_entries", "frame=best_effort_timestamp",
+  ], signal);
+  const times = frames.map(f => (f.best_effort_timestamp - start) * num! * 1000 / den!);
   if (!times.length || !times.every(Number.isFinite)) throw new Error("缺少视频帧时间戳");
   return { times, ...streamColor(stream), opaque: /^(?:yuvj?\d+p|nv12|rgb24|bgr24|gray)/.test(stream.pix_fmt) };
 }

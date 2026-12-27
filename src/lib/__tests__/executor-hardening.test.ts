@@ -88,6 +88,18 @@ it("视频流起始时间戳不为零时，探测区间仍覆盖所需的源帧"
   expect(times.length).toBeGreaterThanOrEqual(19);
 });
 
+it("长 GOP 视频流复制剪切后，负时间戳预滚不占用显示帧探测区间", async () => {
+  const source = await make("long-gop", ".mp4", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=6",
+    "-c:v", "libx264", "-g", "100", "-sc_threshold", "0", "-bf", "0",
+  ]);
+  // 从关键帧之后三秒剪入，封装仍保留解码所需的前三秒数据包。
+  const path = await make("copy-trim", ".mp4", ["-ss", "3", "-i", source, "-c", "copy"]);
+  const layer = playback(scene("v", 1000).layers[0]!);
+  const { times } = await timestamps(path, layer, 1000, new AbortController().signal);
+  expect(times.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => i * 100));
+});
+
 it("原声按视频流起点对齐：音频晚开始时前面补静音", async () => {
   const path = await make("late-audio", ".mkv", [
     "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
