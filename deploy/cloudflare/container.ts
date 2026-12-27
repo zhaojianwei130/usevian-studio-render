@@ -221,8 +221,16 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
   }
   // 校准只会缩短转发前预留的租期，失败时名额仍覆盖作业，记录警告即可；
   // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
-  if (slot && deadline !== undefined && !await renew(ctx, env, slot, deadline + graceMs).catch(() => false)) {
-    console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
+  if (slot && deadline !== undefined) {
+    if (!await renew(ctx, env, slot, deadline + graceMs, deadline).catch(() => false)) {
+      console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
+    }
+    // 闹钟与收单串行，校准到期时直接关停。关停异常交给已安排的闹钟处理，保留容器原响应。
+    if (Date.now() >= deadline) {
+      await checkJob(ctx, env).catch(() => {
+        console.warn({ render_id: slot.renderId, reason: "收单后到期关停失败" });
+      });
+    }
   }
   return response;
 }

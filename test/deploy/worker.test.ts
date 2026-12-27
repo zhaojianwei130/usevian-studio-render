@@ -558,6 +558,32 @@ describe("宿主按实例申请全局名额", () => {
     expect(await call("acquire", "other", 200_000, undefined, "B")).toBe(204);
   });
 
+  it.each([409, 202])("收到 %i 后校准卡住，只等对应作业的剩余时限，关停并保留响应", async status => {
+    const slots = coordinator("1");
+    const first = setup("5000", slots, "A");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await first.submit()).status).toBe(202);
+    vi.setSystemTime(4_900);
+    const remote = slots.get();
+    const fetch = remote.fetch.bind(remote);
+    // 转发前续租正常，只有转发后的校准不回包。
+    vi.spyOn(remote, "fetch").mockImplementationOnce(fetch).mockImplementationOnce(() => new Promise(() => {}));
+    slots.get.mockReturnValueOnce(remote).mockReturnValueOnce(remote);
+    first.run.mockResolvedValueOnce(new Response("原响应", { status, headers: { "x-test": "id" } }));
+    const instance = first.objects.get("A")!;
+    const pending = instance.fetch(request());
+    const remaining = status === 409 ? 100 : 5_000;
+    await vi.advanceTimersByTimeAsync(remaining - 1);
+    expect(first.container.signal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.container.signal).toHaveBeenCalledExactlyOnceWith(15);
+    const response = await pending;
+    expect([response.status, await response.text(), response.headers.get("x-test")]).toEqual([status, "原响应", "id"]);
+    await instance.alarm();
+    expect(first.container.signal).toHaveBeenCalledOnce();
+    expect(first.alarm()).toBe(4_900 + remaining + graceMs);
+  });
+
   it("复用容器收到冲突后，校准迟迟不回包也按时返回原响应", async () => {
     const slots = coordinator("1");
     const first = setup(undefined, slots, "A");
