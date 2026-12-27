@@ -5,7 +5,9 @@ const origin = "http://localhost:8080";
 const startupMs = 60_000;
 const forwardMs = 10_000;
 const intervalMs = 30_000;
-const graceMs = 30_000;
+// SIGTERM 之后 Node 还要等子进程退出、清理目录并送出终态回调（最坏约 61 秒加在途进度最多 5 秒），
+// 宽限必须覆盖这段时间，否则调用方收不到最终结果。src/jobs/callback.ts 的预算变了要同步核对。
+export const graceMs = 90_000;
 const defaultTimeoutMs = 1_800_000;
 const instanceTypes: readonly InstanceType[] = [
   "lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4",
@@ -136,7 +138,15 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     return unavailable();
   }
   let slot = await storage.get<Slot>("slot");
-  if (!current) {
+  if (current) {
+    // 复用运行中的容器时，同名再次提交可能被收单。先把名额延到新作业的最晚结束时间，
+    // 续不上就不转发：此时还没收单，返回可重试的状态，不能让新作业在名额过期后继续运行。
+    if (!slot) return unavailable();
+    const extended = await updateSlot(env, slot, Date.now() + forwardMs + jobTimeout(env) + graceMs)
+      .catch(() => undefined);
+    if (extended === undefined) return unavailable();
+    if (!extended) return new Response(null, { status: 429 });
+  } else {
     const renderId = ctx.id.name;
     if (!renderId) return unavailable();
     slot = { renderId, token: crypto.randomUUID() };
@@ -181,15 +191,16 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
   const response = await bounded(forwardMs, signal => container.getTcpPort(8080).fetch(
     origin + "/run", new Request(request, { signal, redirect: "manual" }),
   ));
-  // 只有新收单才重置时限。重复提交的 409 或参数错误均不延长已有作业。
+  // 只有新收单才重置时限。重复提交的 409 或参数错误均不延长已有作业，名额也收回到原作业的回收时间。
+  const deadline = response.status === 202 ? Date.now() + jobTimeout(env) : current?.deadline;
   if (response.status === 202) {
-    const deadline = Date.now() + jobTimeout(env);
-    await storage.put<Job>("job", { deadline });
-    await schedule(ctx, deadline);
-    // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
-    if (slot && !await updateSlot(env, slot, deadline + graceMs).catch(() => false)) {
-      console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
-    }
+    await storage.put<Job>("job", { deadline: deadline! });
+    await schedule(ctx, deadline!);
+  }
+  // 校准只会缩短转发前预留的租期，失败时名额仍覆盖作业，记录警告即可；
+  // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
+  if (slot && deadline !== undefined && !await updateSlot(env, slot, deadline + graceMs).catch(() => false)) {
+    console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
   }
   return response;
 }

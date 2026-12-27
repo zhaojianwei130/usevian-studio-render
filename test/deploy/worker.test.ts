@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { RenderContainer, RenderSlots } from "../../deploy/cloudflare/worker.ts";
+import { graceMs } from "../../deploy/cloudflare/container.ts";
+import { progressCallbackBudgetMs, terminalCallbackBudgetMs } from "../../src/jobs/callback.ts";
+import { killGraceMs } from "../../src/lib/media-process.ts";
 import type { ContainerPort, Env, RenderContext, SlotsContext } from "../../deploy/cloudflare/types.d.ts";
 
 const key = "test-only";
@@ -222,7 +225,7 @@ describe("容器的启动与回收", () => {
     expect(alarm()).toBeUndefined();
   });
 
-  it("重复提交不推迟截止时间，跨对象重建保留 30 秒关停期", async () => {
+  it("重复提交不推迟截止时间，跨对象重建保留关停宽限期", async () => {
     const { send, fireAlarm, run, alarm, container } = setup("35000");
     await send();
     await fireAlarm();
@@ -232,7 +235,7 @@ describe("容器的启动与回收", () => {
     await fireAlarm();
     expect(container.signal).toHaveBeenCalledExactlyOnceWith(15);
     expect(container.destroy).not.toHaveBeenCalled();
-    expect(alarm()).toBe(65_000);
+    expect(alarm()).toBe(35_000 + graceMs);
     expect((await send()).status).toBe(503);
     await fireAlarm();
     expect(container.destroy).toHaveBeenCalledOnce();
@@ -403,9 +406,9 @@ describe("宿主按实例申请全局名额", () => {
     await vi.advanceTimersByTimeAsync(1000);
     first.run.mockResolvedValueOnce(new Response(null, { status: 409 }));
     expect((await first.submit()).status).toBe(409);
-    vi.setSystemTime(35_099);
+    vi.setSystemTime(5_100 + graceMs - 1);
     expect((await second.submit()).status).toBe(429);
-    vi.setSystemTime(35_100);
+    vi.setSystemTime(5_100 + graceMs);
     expect((await second.submit()).status).toBe(202);
   });
 
@@ -450,6 +453,27 @@ describe("宿主按实例申请全局名额", () => {
     expect(run).toHaveBeenCalledOnce();
     expect(log).toHaveBeenCalledOnce();
     expect(alarm()).toBe(30_000);
+  });
+
+  it("复用运行中的容器收单前先续租，续不上就不转发，原租约到期后其他作业仍拿不到名额", async () => {
+    const slots = coordinator("1");
+    const first = setup("60000", slots, "A");
+    const second = setup("60000", slots, "B");
+    expect((await first.submit()).status).toBe(202);
+    vi.setSystemTime(59_000);
+    slots.get.mockImplementationOnce(() => { throw new Error(); });
+    expect((await first.submit()).status).toBe(503);
+    expect(first.run).toHaveBeenCalledOnce();
+    expect((await first.submit()).status).toBe(202);
+    // 旧租约在 60 秒加宽限时到期，新作业要到 119 秒才截止。
+    vi.setSystemTime(60_000 + graceMs + 1);
+    expect((await second.submit()).status).toBe(429);
+    vi.setSystemTime(119_000 + graceMs);
+    expect((await second.submit()).status).toBe(202);
+  });
+
+  it("SIGTERM 后的强制销毁宽限覆盖终态回调最坏耗时、在途进度和子进程退出", () => {
+    expect(graceMs).toBeGreaterThanOrEqual(terminalCallbackBudgetMs + progressCallbackBudgetMs + killGraceMs + 10_000);
   });
 
   it("上限无效或协调者不可用时不绕过并发控制", async () => {
