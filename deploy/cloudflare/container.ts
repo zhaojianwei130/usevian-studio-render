@@ -119,12 +119,12 @@ export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   const killAt = Date.now() + graceMs;
   await storage.put<Job>("job", { ...job, killAt });
   await storage.setAlarm(killAt);
-  // 名额要覆盖到强制回收为止。升级前按旧宽限算的租约在这里补齐，失败只记录警告。
+  if (container.running) container.signal(15);
+  // 名额要覆盖到强制回收为止。升级前按旧宽限算的租约在这里补齐；先发信号，续租等待不推迟关停，失败只记录警告。
   const slot = await storage.get<Slot>("slot");
   if (slot && !await renew(ctx, env, slot, killAt).catch(() => false)) {
     console.warn({ render_id: slot.renderId, reason: "关停前名额过期时间更新失败" });
   }
-  if (container.running) container.signal(15);
 }
 
 function unavailable() {
