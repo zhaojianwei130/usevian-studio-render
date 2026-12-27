@@ -130,6 +130,9 @@ it("视频和封面不能使用同一个上传地址", () => {
         transcode: { width: 720, height: 1280, fit: "crop", video_max_kbps: 4000, crf: 23, audio_kbps: 128, cover_at_ms: 0 },
       };
     expect(() => parseJob({ ...job, output_urls: { video: url, cover: url } }, false)).toThrow("output_urls");
+    // 空查询分隔符写法不同，实际请求路径相同，同样算重复。
+    expect(() => parseJob({ ...job, output_urls: { video: "https://127.0.0.1/out", cover: "https://127.0.0.1/out?" } }, false))
+      .toThrow("output_urls");
     expect(parseJob({ ...job, output_urls: { video: url, cover: url + "&cover" } }, false).kind).toBe(kind);
   }
 });

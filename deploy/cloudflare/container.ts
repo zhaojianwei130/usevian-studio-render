@@ -142,9 +142,10 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     // 复用运行中的容器时，同名再次提交可能被收单。先把名额延到新作业的最晚结束时间，
     // 续不上就不转发：此时还没收单，返回可重试的状态，不能让新作业在名额过期后继续运行。
     if (!slot) return unavailable();
-    // 时限配置可能已调小，预留不能短于在途作业自己的回收时间。
-    const expiresAt = Math.max(Date.now() + forwardMs + jobTimeout(env), current.deadline) + graceMs;
-    const extended = await updateSlot(env, slot, expiresAt).catch(() => undefined);
+    // 续租本身最多等一个转发时长，预留里再算一份，转发和收单后的截止时间都落在租期内；
+    // 时限配置可能已调小，预留也不能短于在途作业自己的回收时间。
+    const expiresAt = Math.max(Date.now() + 2 * forwardMs + jobTimeout(env), current.deadline) + graceMs;
+    const extended = await bounded(forwardMs, () => updateSlot(env, slot!, expiresAt)).catch(() => undefined);
     if (extended === undefined) return unavailable();
     if (!extended) return new Response(null, { status: 429 });
   } else {

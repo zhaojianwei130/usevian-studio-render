@@ -7,7 +7,8 @@ import { runMedia } from "../lib/media-process.ts";
 const gain = (db: number) => 10 ** (db / 20);
 
 // 统一成双声道浮点 PCM 后按采样混合。变速用重解释采样率，保留音高变化。
-// origin 是源时间零点在 FFmpeg 输入时间轴上的 48 kHz 采样序号：给定时按时间戳对齐，前面缺的补静音、多出的裁掉。
+// origin 是源时间零点（视频流起点）的绝对 48 kHz 采样序号：给定时保留输入时间戳（-copyts）按它对齐，
+// 前面缺的补静音、多出的裁掉。不保留时间戳时 FFmpeg 会按所选流重新校正起点，MPEG-TS 和多音轨会错位。
 // first_pts 按输入采样率计数，先统一到 48 kHz 再对齐，非 48 kHz 素材才不会错位。
 async function decode(path: string, signal: AbortSignal, count: number, start = 0, speed = 1, origin?: number) {
   const filters = [
@@ -16,7 +17,7 @@ async function decode(path: string, signal: AbortSignal, count: number, start = 
     `asetrate=${Math.round(48000 * speed)}`, "aresample=48000", `atrim=end_sample=${count}`,
   ];
   const { stdout } = await runMedia(ffmpeg(), [
-    ...quiet, ...localInput, "-i", path, "-map", "0:a:0", "-af", filters.join(","),
+    ...quiet, ...(origin === undefined ? [] : ["-copyts"]), ...localInput, "-i", path, "-map", "0:a:0", "-af", filters.join(","),
     "-ac", "2", "-f", "f32le", "pipe:1",
   ], { signal, encoding: "buffer", maxBuffer: count * 8 + 8192 });
   return new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
@@ -25,13 +26,11 @@ async function decode(path: string, signal: AbortSignal, count: number, start = 
 // 视频帧按视频流的起始时间戳定位（decoder.ts），原声也要从同一零点起算，
 // 否则音频流晚于或早于视频流开始时会整体错位。
 export async function decodeLayerAudio(path: string, signal: AbortSignal, count: number, start: number, speed: number) {
-  const info: { streams: { codec_type?: string; start_time?: string }[]; format?: { start_time?: string } } =
-    await probe(path, ["-show_entries", "stream=codec_type,start_time:format=start_time"], signal);
+  const info: { streams: { codec_type?: string; start_time?: string }[] } =
+    await probe(path, ["-show_entries", "stream=codec_type,start_time"], signal);
   if (!info.streams.some(s => s.codec_type === "audio")) return null;
-  // 不加 -copyts 时 FFmpeg 会把所有时间戳减去文件起点，视频起点也要换到同一条时间轴上。
   const video = Number(info.streams.find(s => s.codec_type === "video")?.start_time);
-  const file = Number(info.format?.start_time);
-  const origin = Number.isFinite(video) ? Math.round((video - (Number.isFinite(file) ? file : 0)) * 48000) : 0;
+  const origin = Number.isFinite(video) ? Math.round(video * 48000) : 0;
   return decode(path, signal, count, start, speed, origin);
 }
 

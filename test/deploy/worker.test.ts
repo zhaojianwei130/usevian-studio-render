@@ -485,6 +485,19 @@ describe("宿主按实例申请全局名额", () => {
     expect((await second.submit()).status).toBe(429);
   });
 
+  it("复用容器时续租迟迟不回包就不转发，不让转发和收单落在租期之外", async () => {
+    const slots = coordinator("1");
+    const first = setup(undefined, slots, "A");
+    expect((await first.submit()).status).toBe(202);
+    const remote = slots.get();
+    vi.spyOn(remote, "fetch").mockImplementationOnce(() => new Promise(() => {}));
+    slots.get.mockReturnValueOnce(remote);
+    const pending = first.submit();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await pending).status).toBe(503);
+    expect(first.run).toHaveBeenCalledOnce();
+  });
+
   it("SIGTERM 后的强制销毁宽限覆盖终态回调最坏耗时、在途进度和子进程退出", () => {
     expect(graceMs).toBeGreaterThanOrEqual(terminalCallbackBudgetMs + progressCallbackBudgetMs + killGraceMs + 10_000);
   });

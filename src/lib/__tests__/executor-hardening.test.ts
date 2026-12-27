@@ -124,6 +124,29 @@ it("原声对齐：非 48 kHz 音轨按统一后的采样序号对齐", async ()
   expect(Math.abs(firstSound(pcm) - 12000)).toBeLessThanOrEqual(3);
 });
 
+// 音轨晚于视频 500 毫秒、自身前 750 毫秒静音：源时间 1250 毫秒处应出声。
+const delayedTone = "anullsrc=r=48000:cl=stereo:d=0.75[s];sine=f=440:d=2:r=48000[t];[s][t]concat=n=2:v=0:a=1";
+
+it("原声对齐：MPEG-TS 只取音轨时也按视频流的绝对起点对齐", async () => {
+  const path = await make("late-ts", ".ts", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-itsoffset", "0.5", "-f", "lavfi", "-i", delayedTone,
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "aac",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 96000, 0, 1))!;
+  // AAC 编码器延迟会带来几毫秒误差，错位的实现差出约 480 毫秒。
+  expect(Math.abs(firstSound(pcm) - 60000)).toBeLessThanOrEqual(240);
+});
+
+it("原声对齐：另有更早开始的音轨时不裁掉第一条音轨的开头", async () => {
+  const path = await make("multi-audio", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=3", "-itsoffset", "0.5", "-f", "lavfi", "-i", delayedTone,
+    "-f", "lavfi", "-i", "sine=f=200:d=3:r=48000",
+    "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 96000, 0, 1))!;
+  expect(Math.abs(firstSound(pcm) - 60000)).toBeLessThanOrEqual(3);
+});
+
 it("没有音轨的视频不解码原声", async () => {
   const path = await make("mute", ".mp4", ["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-c:v", "libx264"]);
   expect(await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1)).toBeNull();

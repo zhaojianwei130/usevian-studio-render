@@ -1,7 +1,7 @@
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
-import { basename, dirname, extname, join } from "path";
+import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
+import { dirname, extname, join } from "path";
 import { promisify } from "util";
 import { buildAigcMetadataArgv } from "./compliance-metadata.ts";
 import { ffmpegBin } from "./ffmpeg-path.ts";
@@ -283,9 +283,10 @@ export async function renderMastering(input: {
   // 输入输出是同一文件（含硬链接）时 FFmpeg 会拒绝原地编辑，旧实现随后删除输出，等于删掉原视频。
   if (await sameFile(input.videoPath, input.outputPath)) throw new Error("本地精修的输出不能覆盖原视频");
   await mkdir(dirname(input.outputPath), { recursive: true });
-  // 先写同目录的临时文件，校验通过再原子替换目标；失败时只删本次创建的临时文件，已有成片保持不变。
-  const ext = extname(input.outputPath);
-  const partial = join(dirname(input.outputPath), `.${basename(input.outputPath, ext)}.${randomUUID()}.partial${ext}`);
+  // 先写同目录的临时文件，校验通过再替换目标；失败时只删本次创建的临时文件，已有成片保持不变。
+  // 临时名用短前缀加 UUID，长的合法输出名再追加配套后缀也不会超过文件名长度上限。
+  const tag = randomUUID();
+  const partial = join(dirname(input.outputPath), `.master-${tag}${extname(input.outputPath)}`);
   const args = buildMasteringArgs({
     ...input,
     outputPath: partial,
@@ -299,20 +300,54 @@ export async function renderMastering(input: {
       maxBuffer: 32 * 1024 * 1024,
     }));
     if (!(await validateMediaFile(partial, "video"))) throw new Error("本地精修结果校验失败，原成片保持不变");
-    // 配套文件也先写临时文件。必需的精修记录先落位，成片最后替换：任何一步失败，原成片都还在。
+    // 配套文件也先写临时文件，再和成片一起发布；任何一步失败都整体撤回，原成片和原配套文件保持一致。
     const [hasTimeline] = await Promise.all([
       copyFile(`${input.videoPath}.timeline.json`, `${partial}.timeline.json`).then(() => true, () => false),
       writeFile(`${partial}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8"),
     ]);
-    await rename(`${partial}.mastering.json`, `${input.outputPath}.mastering.json`);
-    if (hasTimeline) await rename(`${partial}.timeline.json`, `${input.outputPath}.timeline.json`);
-    await rename(partial, input.outputPath);
+    await publish([
+      [`${partial}.mastering.json`, `${input.outputPath}.mastering.json`],
+      ...(hasTimeline ? [[`${partial}.timeline.json`, `${input.outputPath}.timeline.json`] as [string, string]] : []),
+      [partial, input.outputPath],
+    ], tag);
     return input.outputPath;
   } catch (error) {
     await Promise.all([partial, `${partial}.timeline.json`, `${partial}.mastering.json`]
       .map(path => rm(path, { force: true }).catch(() => undefined)));
     throw error;
   }
+}
+
+// 依次把临时文件换到目标位置。已有目标先改名备份；中途失败时撤回已换上的文件并还原备份，全部成功再删备份。
+async function publish(pairs: [from: string, to: string][], tag: string) {
+  // 目标是目录等非普通文件时直接拒绝，不能把它当成旧文件备份、替换后再删除。
+  for (const [, to] of pairs) {
+    const info = await lstat(to).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (info && !info.isFile()) throw new Error("本地精修的目标不是普通文件");
+  }
+  const steps: { to: string; backup: string | null; placed: boolean }[] = [];
+  try {
+    for (const [i, [from, to]] of pairs.entries()) {
+      const step = { to, backup: join(dirname(to), `.master-${tag}-backup-${i}`) as string | null, placed: false };
+      await rename(to, step.backup!).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        step.backup = null;
+      });
+      steps.push(step);
+      await rename(from, to);
+      step.placed = true;
+    }
+  } catch (error) {
+    for (const step of steps.reverse()) {
+      if (step.placed) await rm(step.to, { force: true }).catch(() => undefined);
+      if (step.backup) await rename(step.backup, step.to).catch(() => undefined);
+    }
+    throw error;
+  }
+  await Promise.all(steps.map(step => step.backup && rm(step.backup, { force: true }).catch(() => undefined)));
 }
 
 async function sameFile(a: string, b: string) {

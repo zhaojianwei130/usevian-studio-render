@@ -158,6 +158,33 @@ describe("video mastering FFmpeg integration", () => {
     expect(await readdir(directory)).toEqual(before);
   }, 30_000);
 
+  it("rolls back the whole publish when a companion target cannot be replaced", async () => {
+    const analysis = await analyzeMastering(source);
+    const output = join(directory, "timeline-blocked.mp4");
+    await writeFile(output, "previous master");
+    await writeFile(`${output}.mastering.json`, "previous record");
+    await mkdir(`${output}.timeline.json`);
+    const before = await readdir(directory);
+    await expect(renderMastering({
+      videoPath: source, outputPath: output, contentId: "test-project", analysis,
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow();
+    expect(await readFile(output, "utf8")).toBe("previous master");
+    expect(await readFile(`${output}.mastering.json`, "utf8")).toBe("previous record");
+    expect(await readdir(directory)).toEqual(before);
+  }, 30_000);
+
+  it("accepts a long but valid output name", async () => {
+    const analysis = await analyzeMastering(source);
+    const output = join(directory, "m".repeat(200) + ".mp4");
+    await renderMastering({
+      videoPath: source, outputPath: output, contentId: "test-project", analysis,
+      options: { normalizeAudio: true, deflicker: false },
+    });
+    expect(await validateMediaFile(output, "video")).toBe(true);
+    expect(JSON.parse(await readFile(`${output}.mastering.json`, "utf8")).version).toBe(1);
+  }, 30_000);
+
   it("keeps the existing output when the mastering record cannot be written", async () => {
     const analysis = await analyzeMastering(source);
     const output = join(directory, "blocked.mp4");

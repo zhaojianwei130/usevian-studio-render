@@ -127,8 +127,10 @@ export function parseJob(value: unknown, allowHttp: boolean): Job {
 }
 
 // 视频和封面写到同一个上传地址时，后传的封面会覆盖成片，回调却仍按视频报成功。
+// 按实际请求目标比较：空查询分隔符等写法不同、请求路径相同的地址也算重复。
 function distinctOutputs(video: string, cover: string | undefined) {
-  check(cover === undefined || cover !== video, "output_urls 不能重复");
+  const target = (raw: string) => { const u = new URL(raw); return u.origin + u.pathname + u.search; };
+  check(cover === undefined || target(cover) !== target(video), "output_urls 不能重复");
 }
 
 // 只使用固定文案，避免把网络错误、子进程参数或执行器异常里的凭据带出容器。
