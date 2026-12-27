@@ -1,4 +1,10 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, it, expect } from "vitest";
+import { ffmpegBin } from "../ffmpeg-path.ts";
 import {
   parseBlackdetect,
   parseSilencedetect,
@@ -6,6 +12,7 @@ import {
   parseEbur128Summary,
   evaluateQc,
   expectedDimensions,
+  runQc,
   type QcProbe,
   type QcSignals,
 } from "../video-composer/qc.ts";
@@ -138,4 +145,23 @@ describe("evaluateQc rules", () => {
       expect(c.message.en.length).toBeGreaterThan(0);
     }
   });
+});
+
+describe("qc with real ffmpeg", () => {
+  it("measures true peak on a hot tone and warns about clipping", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qc-peak-"));
+    try {
+      const file = join(dir, "hot.mkv");
+      await promisify(execFile)(ffmpegBin(), [
+        "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2",
+        "-f", "lavfi", "-i", "sine=f=997:d=2:r=48000,volume=8", "-c:v", "libx264", "-c:a", "pcm_s16le", file,
+      ]);
+      const report = await runQc(file);
+      expect(report.signals.truePeak).not.toBeNull();
+      expect(report.signals.truePeak!).toBeGreaterThan(-0.5);
+      expect(report.checks.find((c) => c.id === "true-peak")?.level).toBe("warn");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

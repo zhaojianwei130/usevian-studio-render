@@ -340,7 +340,7 @@ async function collectSignals(videoPath: string, probe: QcProbe): Promise<QcSign
     args.push("-vf", `blackdetect=d=${QC_PARAMS.blackMinSec}:pix_th=${QC_PARAMS.blackPixTh},freezedetect=n=${QC_PARAMS.freezeNoiseDb}dB:d=${QC_PARAMS.freezeMinSec}`);
   }
   if (probe.hasAudio) {
-    args.push("-af", `silencedetect=n=${QC_PARAMS.silenceNoiseDb}dB:d=${QC_PARAMS.silenceMinSec},ebur128`);
+    args.push("-af", `silencedetect=n=${QC_PARAMS.silenceNoiseDb}dB:d=${QC_PARAMS.silenceMinSec},ebur128=peak=true`);
   }
   args.push("-f", "null", "-");
   // detectors write to stderr; the null muxer discards the media itself

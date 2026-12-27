@@ -117,4 +117,17 @@ describe("buildClipForgeJianyingDraft", () => {
     expect(metaRaw.draft_id).toBe(written.draft.draftId);
     expect(metaRaw.draft_fold_path).toBe(outDir);
   });
+
+  it.each([[0.5, 1], [1, 0], [2, 1.5]])("源区间按目标时长乘以速度计算（%s 倍速，源起点 %s 秒）", (speed, sourceStartSec) => {
+    const bundle = buildClipForgeJianyingDraft({
+      draftName: "Speed",
+      clips: [{ path: "/media/a.mp4", durationSec: 4, speed, sourceStartSec }],
+    });
+    const track = bundle.draftContent.tracks.find((t) => t.type === "video")!;
+    const segment = track.segments[0]!;
+    expect(segment.target_timerange.duration).toBe(4_000_000);
+    expect(segment.source_timerange).toEqual({ start: sourceStartSec * 1_000_000, duration: 4_000_000 * speed });
+    expect(segment.speed).toBe(speed);
+    expect(bundle.draftContent.materials.videos[0]!.duration).toBe((sourceStartSec + 4 * speed) * 1_000_000);
+  });
 });

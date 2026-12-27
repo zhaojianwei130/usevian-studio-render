@@ -1,5 +1,5 @@
 import { execFile } from "child_process";
-import { mkdtemp, rm, writeFile } from "fs/promises";
+import { copyFile, link, mkdtemp, readFile, readdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { promisify } from "util";
@@ -125,5 +125,36 @@ describe("video mastering FFmpeg integration", () => {
       options: { normalizeAudio: true, deflicker: false },
     });
     expect(await validateMediaFile(output, "video")).toBe(true);
+  }, 30_000);
+
+  it("refuses to master a file onto itself and keeps the original", async () => {
+    const analysis = await analyzeMastering(source);
+    const copy = join(directory, "self.mp4");
+    await copyFile(source, copy);
+    const original = await readFile(copy);
+    const alias = join(directory, "self-link.mp4");
+    await link(copy, alias);
+    for (const outputPath of [copy, alias]) {
+      await expect(renderMastering({
+        videoPath: copy, outputPath, contentId: "test-project", analysis,
+        options: { normalizeAudio: true, deflicker: false },
+      })).rejects.toThrow();
+      expect((await readFile(copy)).equals(original)).toBe(true);
+    }
+  }, 30_000);
+
+  it("keeps an existing output and cleans only its own partial file when encoding fails", async () => {
+    const analysis = await analyzeMastering(source);
+    const broken = join(directory, "broken.mp4");
+    await writeFile(broken, "not a video");
+    const output = join(directory, "existing.mp4");
+    await writeFile(output, "previous master");
+    const before = await readdir(directory);
+    await expect(renderMastering({
+      videoPath: broken, outputPath: output, contentId: "test-project", analysis,
+      options: { normalizeAudio: true, deflicker: false },
+    })).rejects.toThrow();
+    expect(await readFile(output, "utf8")).toBe("previous master");
+    expect(await readdir(directory)).toEqual(before);
   }, 30_000);
 });

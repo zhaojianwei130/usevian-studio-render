@@ -1,6 +1,7 @@
 import { execFile } from "child_process";
-import { copyFile, mkdir, readFile, rm, writeFile } from "fs/promises";
-import { dirname } from "path";
+import { randomUUID } from "crypto";
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
+import { basename, dirname, extname, join } from "path";
 import { promisify } from "util";
 import { buildAigcMetadataArgv } from "./compliance-metadata.ts";
 import { ffmpegBin } from "./ffmpeg-path.ts";
@@ -279,9 +280,15 @@ export async function renderMastering(input: {
   analysis: MasteringAnalysis;
   options: MasteringOptions;
 }): Promise<string> {
+  // 输入输出是同一文件（含硬链接）时 FFmpeg 会拒绝原地编辑，旧实现随后删除输出，等于删掉原视频。
+  if (await sameFile(input.videoPath, input.outputPath)) throw new Error("本地精修的输出不能覆盖原视频");
   await mkdir(dirname(input.outputPath), { recursive: true });
+  // 先写同目录的临时文件，校验通过再原子替换目标；失败时只删本次创建的临时文件，已有成片保持不变。
+  const ext = extname(input.outputPath);
+  const partial = join(dirname(input.outputPath), `.${basename(input.outputPath, ext)}.${randomUUID()}.partial${ext}`);
   const args = buildMasteringArgs({
     ...input,
+    outputPath: partial,
     duration: input.analysis.duration,
     hasAudio: input.analysis.hasAudio,
     loudness: input.analysis.loudness,
@@ -291,14 +298,24 @@ export async function renderMastering(input: {
       timeout: COMPOSE_TIMEOUT_MS,
       maxBuffer: 32 * 1024 * 1024,
     }));
-    if (!(await validateMediaFile(input.outputPath, "video"))) throw new Error("本地精修结果校验失败，原成片保持不变");
+    if (!(await validateMediaFile(partial, "video"))) throw new Error("本地精修结果校验失败，原成片保持不变");
+    await rename(partial, input.outputPath);
     await Promise.all([
       copyFile(`${input.videoPath}.timeline.json`, `${input.outputPath}.timeline.json`).catch(() => undefined),
       writeFile(`${input.outputPath}.mastering.json`, JSON.stringify({ version: 1, analysis: input.analysis, options: input.options }, null, 2), "utf8"),
     ]);
     return input.outputPath;
   } catch (error) {
-    await rm(input.outputPath, { force: true }).catch(() => undefined);
+    await rm(partial, { force: true }).catch(() => undefined);
     throw error;
+  }
+}
+
+async function sameFile(a: string, b: string) {
+  try {
+    const [x, y] = await Promise.all([stat(a), stat(b)]);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
   }
 }

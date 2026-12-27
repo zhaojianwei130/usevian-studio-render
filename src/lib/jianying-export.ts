@@ -435,7 +435,8 @@ export function buildClipForgeJianyingDraft(input: JianyingDraftInput): Jianying
     const speed =
       typeof clip.speed === "number" && Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1.0;
     const sourceStartUs = secondsToMicros(clip.sourceStartSec ?? 0);
-    const sourceDurationUs = Math.max(Math.round(durationUs * speed), durationUs);
+    // 源区间 = 目标时长 × 速度。慢放时源区间比目标短，不能再取两者较大值，只保留至少 1 微秒。
+    const sourceDurationUs = Math.max(Math.round(durationUs * speed), 1);
     const targetStartUs =
       typeof clip.timelineStartSec === "number" && Number.isFinite(clip.timelineStartSec)
         ? secondsToMicros(clip.timelineStartSec)
