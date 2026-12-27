@@ -90,6 +90,13 @@ async function cleanup({ container, storage }: RenderContext, env: Env) {
   await storage.deleteAlarm();
 }
 
+// 续租最多等一个转发时长。协调者按 revision 只接受更新的续租，等待超时后迟到的请求也不会覆盖后来的结果。
+async function renew({ storage }: RenderContext, env: Env, slot: Slot, expiresAt: number) {
+  const revision = (await storage.get<number>("revision") ?? 0) + 1;
+  await storage.put("revision", revision);
+  return bounded(forwardMs, () => updateSlot(env, slot, expiresAt, revision));
+}
+
 async function schedule({ storage }: RenderContext, deadline: number) {
   await storage.setAlarm(Math.min(Date.now() + intervalMs, deadline));
 }
@@ -112,6 +119,11 @@ export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   const killAt = Date.now() + graceMs;
   await storage.put<Job>("job", { ...job, killAt });
   await storage.setAlarm(killAt);
+  // 名额要覆盖到强制回收为止。升级前按旧宽限算的租约在这里补齐，失败只记录警告。
+  const slot = await storage.get<Slot>("slot");
+  if (slot && !await renew(ctx, env, slot, killAt).catch(() => false)) {
+    console.warn({ render_id: slot.renderId, reason: "关停前名额过期时间更新失败" });
+  }
   if (container.running) container.signal(15);
 }
 
@@ -145,7 +157,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     // 续租本身最多等一个转发时长，预留里再算一份，转发和收单后的截止时间都落在租期内；
     // 时限配置可能已调小，预留也不能短于在途作业自己的回收时间。
     const expiresAt = Math.max(Date.now() + 2 * forwardMs + jobTimeout(env), current.deadline) + graceMs;
-    const extended = await bounded(forwardMs, () => updateSlot(env, slot!, expiresAt)).catch(() => undefined);
+    const extended = await renew(ctx, env, slot, expiresAt).catch(() => undefined);
     if (extended === undefined) return unavailable();
     if (!extended) return new Response(null, { status: 429 });
   } else {
@@ -201,7 +213,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
   }
   // 校准只会缩短转发前预留的租期，失败时名额仍覆盖作业，记录警告即可；
   // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
-  if (slot && deadline !== undefined && !await updateSlot(env, slot, deadline + graceMs).catch(() => false)) {
+  if (slot && deadline !== undefined && !await renew(ctx, env, slot, deadline + graceMs).catch(() => false)) {
     console.warn({ render_id: slot.renderId, reason: "收单后名额过期时间更新失败" });
   }
   return response;

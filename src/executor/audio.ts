@@ -28,10 +28,17 @@ async function decode(path: string, signal: AbortSignal, count: number, start = 
 export async function decodeLayerAudio(path: string, signal: AbortSignal, count: number, start: number, speed: number) {
   const info: { streams: { codec_type?: string; start_time?: string }[] } =
     await probe(path, ["-show_entries", "stream=codec_type,start_time"], signal);
-  if (!info.streams.some(s => s.codec_type === "audio")) return null;
+  const audio = info.streams.find(s => s.codec_type === "audio");
+  if (!audio) return null;
   const video = Number(info.streams.find(s => s.codec_type === "video")?.start_time);
   const origin = Number.isFinite(video) ? Math.round(video * 48000) : 0;
-  return decode(path, signal, count, start, speed, origin);
+  // 对齐点直接设在所需区间的起点：只补区间内缺的静音，音轨晚开始很久也不会先生成整段时间差的静音。
+  // 音轨在所需区间之后才开始时不解码，原声留空。
+  const first = Number(audio.start_time);
+  if (Number.isFinite(first) && Math.round(first * 48000) - origin >= start + Math.ceil(count * speed)) {
+    return new Float32Array(0);
+  }
+  return decode(path, signal, count, 0, speed, origin + start);
 }
 
 export function duckEnvelope(count: number, ranges: [number, number][]) {

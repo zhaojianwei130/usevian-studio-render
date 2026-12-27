@@ -147,6 +147,21 @@ it("原声对齐：另有更早开始的音轨时不裁掉第一条音轨的开�
   expect(Math.abs(firstSound(pcm) - 60000)).toBeLessThanOrEqual(3);
 });
 
+it("原声对齐：从源时间中段取原声时只补区间内缺的静音", async () => {
+  const path = join(dir, "late-audio");
+  const pcm = (await decodeLayerAudio(path, new AbortController().signal, 48000, 12000, 1))!;
+  expect(pcm.length).toBe(96000);
+  expect(Math.abs(firstSound(pcm) - 12000)).toBeLessThanOrEqual(2);
+});
+
+it("音轨在所需区间之后才开始时不解码，原声留空", async () => {
+  const path = await make("far-audio", ".mkv", [
+    "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-itsoffset", "100", "-f", "lavfi", "-i", "sine=f=440:d=1:r=48000",
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:a", "pcm_s16le",
+  ]);
+  expect((await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1))!.length).toBe(0);
+});
+
 it("没有音轨的视频不解码原声", async () => {
   const path = await make("mute", ".mp4", ["-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-c:v", "libx264"]);
   expect(await decodeLayerAudio(path, new AbortController().signal, 48000, 0, 1)).toBeNull();

@@ -93,7 +93,7 @@ function setup(timeout?: string, slots = coordinator("4"), renderId = "R_1-a") {
     return instance.alarm();
   }
   const submit = () => send(request(JSON.stringify({ render_id: renderId })));
-  return { submit, send, env, objects, container, health, run, namespace, monitor, fireAlarm, alarm: () => alarmAt };
+  return { submit, send, env, ctx, objects, container, health, run, namespace, monitor, fireAlarm, alarm: () => alarmAt };
 }
 
 beforeEach(() => {
@@ -496,6 +496,57 @@ describe("宿主按实例申请全局名额", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect((await pending).status).toBe(503);
     expect(first.run).toHaveBeenCalledOnce();
+  });
+
+  it("续租只改仍存在且标识相同的租约，迟到的旧续租不覆盖新结果", async () => {
+    const slots = coordinator("1");
+    const call = async (action: string, token: string, expiresAt: number, revision?: number, renderId = "A") => {
+      const response = await slots.get().fetch(new Request("https://slots.internal/" + action, {
+        method: "POST", body: JSON.stringify({ renderId, token, expiresAt, revision }),
+      }));
+      return response.status;
+    };
+    expect(await call("acquire", "t", 10_000)).toBe(204);
+    expect(await call("renew", "t", 100_000, 2)).toBe(204);
+    expect(await call("renew", "t", 20_000, 1)).toBe(204);
+    vi.setSystemTime(50_000);
+    expect(await call("acquire", "other", 200_000, undefined, "B")).toBe(429);
+    expect(await call("release", "t", 0)).toBe(204);
+    // 容器回收、名额归还后才到的续租不能重新占用名额。
+    expect(await call("renew", "t", 300_000, 3)).toBe(409);
+    expect(await call("acquire", "other", 200_000, undefined, "B")).toBe(204);
+  });
+
+  it("复用容器收到冲突后，校准迟迟不回包也按时返回原响应", async () => {
+    const slots = coordinator("1");
+    const first = setup(undefined, slots, "A");
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await first.submit()).status).toBe(202);
+    const remote = slots.get();
+    const fetch = remote.fetch.bind(remote);
+    vi.spyOn(remote, "fetch").mockImplementationOnce(fetch).mockImplementationOnce(() => new Promise(() => {}));
+    slots.get.mockReturnValueOnce(remote).mockReturnValueOnce(remote);
+    first.run.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    const pending = first.submit();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await pending).status).toBe(409);
+    expect(log).toHaveBeenCalledOnce();
+  });
+
+  it("进入关停时把按旧宽限算的租约补到强制回收时间", async () => {
+    const slots = coordinator("1");
+    const first = setup("5000", slots, "A");
+    const second = setup("5000", slots, "B");
+    expect((await first.submit()).status).toBe(202);
+    // 模拟升级前的版本：租约只覆盖截止时间加 30 秒。
+    const slot = await first.ctx.storage.get<{ renderId: string; token: string }>("slot");
+    await slots.get().fetch(new Request("https://slots.internal/acquire", {
+      method: "POST", body: JSON.stringify({ ...slot, expiresAt: 5_000 + 30_000 }),
+    }));
+    await first.fireAlarm();
+    expect(first.container.signal).toHaveBeenCalledWith(15);
+    vi.setSystemTime(5_000 + graceMs - 1);
+    expect((await second.submit()).status).toBe(429);
   });
 
   it("SIGTERM 后的强制销毁宽限覆盖终态回调最坏耗时、在途进度和子进程退出", () => {
