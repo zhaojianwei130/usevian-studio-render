@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { type Admission, decisionMs, dispatchHeader, respondBy, unavailable } from "./admission.ts";
 import type { Env } from "./types.d.ts";
 
 export { RenderSlots } from "./slots.ts";
@@ -36,7 +37,12 @@ async function readBody(request: Request): Promise<Uint8Array<ArrayBuffer> | nul
   }
 }
 
-export async function route(request: Request, env: Env): Promise<Response> {
+export function route(request: Request, env: Env): Promise<Response> {
+  const start = Date.now();
+  return respondBy(start + 40_000, state => dispatch(request, env, start, state));
+}
+
+async function dispatch(request: Request, env: Env, start: number, state: Admission): Promise<Response> {
   const { pathname } = new URL(request.url);
   if (request.method === "GET" && pathname === "/healthz") return Response.json({ ok: true });
   if (request.method !== "POST" || pathname !== "/run") return new Response(null, { status: 404 });
@@ -54,15 +60,20 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return new Response(null, { status: 400 });
   }
 
-  try {
-    const stub = env.RENDER.get(env.RENDER.idFromName(renderId));
-    return await stub.fetch(new Request(request.url, {
-      method: "POST", headers: request.headers, body, redirect: "manual",
-    }));
-  } catch {
-    // 远端异常可能包含签名地址。收单结果不明时也不能自动重发。
-    return new Response(null, { status: 503 });
-  }
+  if (Date.now() >= start + decisionMs) return unavailable();
+  const stub = env.RENDER.get(env.RENDER.idFromName(renderId));
+  const headers = new Headers(request.headers);
+  // 不能接受外部指定的派发时间或内部指令。
+  headers.set(dispatchHeader, String(start));
+  headers.delete("x-render-attempt");
+  headers.delete("x-render-until");
+  headers.delete("x-render-by");
+  headers.delete("x-render-generation");
+  // 跨对象回包丢失时，入口无法证明远端事务回滚。
+  state.uncertain = true;
+  return stub.fetch(new Request(request.url, {
+    method: "POST", headers, body, redirect: "manual",
+  }));
 }
 
 export default { fetch: route };

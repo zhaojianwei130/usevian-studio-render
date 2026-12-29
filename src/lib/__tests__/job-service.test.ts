@@ -26,6 +26,7 @@ const events: Received[] = [];
 let base: string, endpoint: string, root: string, work: string;
 let video: Buffer, cover: Buffer;
 let rejectUploads = false, retries = 0, rejectProgress = false;
+let retryStatus = 500;
 let service: ReturnType<typeof createJobServer> | undefined;
 let restoreExecutor: (() => void) | undefined;
 
@@ -55,7 +56,7 @@ const receiver = createServer(async (req, res) => {
   if (req.method === "POST" && path.startsWith("/cb/")) {
     events.push(received);
     const fail = path === "/cb/progress" ? rejectProgress : retries-- > 0;
-    return res.writeHead(fail ? 500 : 200).end();
+    return res.writeHead(fail ? retryStatus : 200).end();
   }
   res.writeHead(404).end();
 });
@@ -88,6 +89,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   gets.length = puts.length = events.length = retries = 0;
+  retryStatus = 500;
   rejectUploads = rejectProgress = false;
   service = createJobServer("1.2.3", {
     RENDER_KEY: "test-key", ALLOW_HTTP: "1", WORK_ROOT: work, MAX_ASSET_BYTES: String(video.length),
@@ -268,4 +270,62 @@ it("重复优先于满载，关闭时拒绝新作业并中止在途下载", asyn
   await submit(job, 503);
   await stopping;
   expect(await terminal("failed", 2)).toMatchObject({ code: "internal", retryable: true });
+});
+
+it("直接 /run 首次终态回调返回 404，第二次成功送达", async () => {
+  retries = 1;
+  retryStatus = 404;
+  await submit(probeRequest(base));
+  expect(await terminal("done", 2)).toMatchObject({ kind: "probe" });
+  await vi.waitFor(async () => expect(await health()).toMatchObject({ busy: 0 }));
+  expect(gets).toEqual(["/source"]);
+});
+
+it("暂存不执行，重复启动只下载一次，无需宿主查询即送达终态", async () => {
+  const command = async (path: string, id = "current") => fetch(endpoint + path, {
+    method: "POST",
+    headers: {
+      "X-Render-Key": "test-key", "X-Render-Attempt": id,
+      "X-Render-Until": String(Date.now() + 900_000),
+      "X-Render-By": String(Date.now() + (id === "old" ? -1 : 10_000)),
+    },
+    body: path === "/prepare" ? JSON.stringify(probeRequest(base)) : undefined,
+  });
+  expect((await command("/prepare")).status).toBe(202);
+  expect((await command("/prepare", "old")).status).toBe(503);
+  expect((await command("/advance", "old")).status).toBe(409);
+  expect(gets).toEqual([]);
+  await command("/advance");
+  await command("/advance");
+  const done = await terminal("done");
+  await vi.waitFor(async () => {
+    expect(await (await command("/status")).json()).toMatchObject({
+      status: "sent", result: { event: "done", data: { kind: "probe", timings: done.timings } },
+    });
+  });
+  expect(gets).toEqual(["/source"]);
+  expect((await command("/deliver")).status).toBe(404);
+});
+
+it("只读查询不启动且已启动代次不可替换", async () => {
+  const command = (path: string, generation: number) => fetch(endpoint + path, {
+    method: "POST",
+    headers: {
+      "X-Render-Key": "test-key", "X-Render-Attempt": "attempt-" + generation,
+      "X-Render-Generation": String(generation), "X-Render-By": String(Date.now() + 10_000),
+      "X-Render-Until": String(Date.now() + 1_500_000),
+    },
+    body: path === "/prepare" ? JSON.stringify(probeRequest(base)) : undefined,
+  });
+  expect((await command("/prepare", 2)).status).toBe(202);
+  expect((await command("/prepare", 1)).status).toBe(409);
+  expect(await (await command("/status", 2)).json()).toEqual({ status: "prepared" });
+  expect(gets).toEqual([]);
+  expect((await command("/advance", 2)).status).toBe(200);
+  expect((await command("/prepare", 3)).status).toBe(409);
+  await vi.waitFor(async () => {
+    expect(await (await command("/status", 2)).json()).toMatchObject({ status: "sent", result: { event: "done" } });
+  });
+  expect(gets).toEqual(["/source"]);
+  await terminal("done");
 });

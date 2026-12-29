@@ -1,3 +1,6 @@
+import { parseJob, startClockSkewMs } from "../../src/jobs/protocol.ts";
+import { type Admission, bounded, unknown, decisionMs, dispatchHeader, respondBy, unavailable } from "./admission.ts";
+import { addressMs, graceMs, checkReceipt, duplicate, receipt, type Receipt } from "./receipt.ts";
 import { updateSlot, type Slot } from "./slots.ts";
 import type { Container, Env, InstanceType, RenderContext } from "./types.d.ts";
 
@@ -5,9 +8,7 @@ const origin = "http://localhost:8080";
 const startupMs = 60_000;
 const forwardMs = 10_000;
 const intervalMs = 30_000;
-// SIGTERM 之后 Node 还要等子进程退出、清理目录并送出终态回调（最坏约 61 秒加在途进度最多 5 秒），
-// 宽限必须覆盖这段时间，否则调用方收不到最终结果。src/jobs/callback.ts 的预算变了要同步核对。
-export const graceMs = 90_000;
+export { graceMs };
 const defaultTimeoutMs = 1_800_000;
 const instanceTypes: readonly InstanceType[] = [
   "lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4",
@@ -32,22 +33,6 @@ function jobTimeout(env: Env): number {
   return Number.isSafeInteger(ms) && ms > 0 && ms <= max ? ms : defaultTimeoutMs;
 }
 
-// 端口可能接受连接却不回包，超时必须覆盖读取健康响应体的过程。
-async function bounded<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), ms);
-  try {
-    return await Promise.race([
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener("abort", () => reject(new Error("端口超时")), { once: true });
-      }),
-      run(controller.signal),
-    ]);
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 async function busyCount(container: Container, ms: number): Promise<number | undefined> {
   try {
     return await bounded(ms, async signal => {
@@ -66,8 +51,7 @@ async function busyCount(container: Container, ms: number): Promise<number | und
   }
 }
 
-async function ready(container: Container): Promise<boolean> {
-  const end = Date.now() + startupMs;
+async function ready(container: Container, end: number): Promise<boolean> {
   let delay = 100;
   while (Date.now() < end) {
     if (await busyCount(container, Math.min(2_000, end - Date.now())) !== undefined) return true;
@@ -78,16 +62,22 @@ async function ready(container: Container): Promise<boolean> {
   return false;
 }
 
-async function cleanup({ container, storage }: RenderContext, env: Env) {
-  if (container.running) await container.destroy();
+async function release({ container, storage }: RenderContext, env: Env) {
+  if (container.running) await bounded(forwardMs, () => container.destroy());
   // 闹钟唤醒时对象可能已经重建，从持久化记录找回本次启动的名额。
   const slot = await storage.get<Slot>("slot");
   if (slot) {
-    await updateSlot(env, slot);
+    // 若归还确认丢失，下次先完成归还，不再用这个标识申请。
+    if (!slot.releasing) await storage.put("slot", { ...slot, releasing: true });
+    await bounded(forwardMs, () => updateSlot(env, slot));
     await storage.delete("slot");
   }
   await storage.delete("job");
-  await storage.deleteAlarm();
+}
+
+async function cleanup(ctx: RenderContext, env: Env) {
+  await release(ctx, env);
+  await ctx.storage.deleteAlarm();
 }
 
 // 续租最多等一个转发时长。协调者按 revision 只接受更新的续租，等待超时后迟到的请求也不会覆盖后来的结果。
@@ -106,6 +96,9 @@ async function schedule({ storage }: RenderContext, deadline: number) {
 
 export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   const { container, storage } = ctx;
+  const saved = await storage.get<Receipt>("receipt");
+  if (saved) return checkReceipt(ctx, env, saved, () => release(ctx, env));
+  // 升级前的记录没有回调凭据，保留原有健康检查和关停宽限。
   const job = await storage.get<Job>("job");
   if (!container.running || !job) return cleanup(ctx, env);
   if (job.killAt !== undefined) {
@@ -130,10 +123,6 @@ export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   }
 }
 
-function unavailable() {
-  return new Response(null, { status: 503 });
-}
-
 function watch({ id, container }: RenderContext) {
   const render_id = id.name;
   void container.monitor().catch(() => {
@@ -142,17 +131,65 @@ function watch({ id, container }: RenderContext) {
   });
 }
 
-export async function submit(ctx: RenderContext, env: Env, request: Request): Promise<Response> {
+export async function submit(ctx: RenderContext, env: Env, request: Request, start: number, state: Admission): Promise<Response> {
   if (request.method !== "POST" || new URL(request.url).pathname !== "/run") {
     return new Response(null, { status: 404 });
   }
   const { container, storage } = ctx;
-  const current = container.running ? await storage.get<Job>("job") : undefined;
+  let end = start + decisionMs;
+  if (Date.now() >= end) return unavailable();
+  // 绑定传入的请求头可能只读。保留原始字节，内部头只由宿主写入。
+  const body = await request.arrayBuffer();
+  const value = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
+  const headers = new Headers(request.headers);
+  headers.delete(dispatchHeader);
+  let incoming: ReturnType<typeof receipt> | undefined;
+  // 缺少回调地址的请求仍交给原端口返回具体校验错误，协议保证这类请求不能执行。
+  if (value?.callback_url !== undefined) {
+    let parsed;
+    try {
+      parsed = parseJob(value, false);
+    } catch (error) {
+      return Response.json({ code: "bad_request", message: error instanceof Error ? error.message : "请求无效" },
+        { status: 400 });
+    }
+    const { job_id, render_id, callback_url, callback_token, timeout_ms } = parsed;
+    if (ctx.id.name !== render_id) return unavailable();
+    incoming = receipt({ job_id, render_id, callback_url, callback_token }, start, timeout_ms);
+  }
+  state.uncertain = !!incoming;
+  const saved = await storage.get<Receipt>("receipt");
+  if (saved) {
+    if (Date.now() < saved.forgetAt) {
+      return incoming ? duplicate(ctx, saved, incoming) : new Response(null, { status: 409 });
+    }
+    // 即使清理闹钟滞后，也先收尾上一轮，不给旧凭据续期。
+    await checkReceipt(ctx, env, saved, () => release(ctx, env));
+    return unavailable();
+  }
+  const legacy = await storage.get<Job>("job");
+  const current = container.running ? legacy : undefined;
+  if (legacy && incoming) {
+    // 旧宿主在转发前就写 job。只有确认死亡或空闲且回收后，才能让调用方重试。
+    if (container.running) {
+      await schedule(ctx, legacy.killAt ?? legacy.deadline);
+      const busy = await busyCount(container, Math.min(2_000, end - Date.now()));
+      if (busy === undefined) return unknown();
+      if (busy > 0) return new Response(null, { status: 409 });
+    }
+    await cleanup(ctx, env);
+    return unavailable();
+  }
+  state.uncertain = false;
   if (current && Date.now() >= current.deadline) {
     await checkJob(ctx, env);
     return unavailable();
   }
   let slot = await storage.get<Slot>("slot");
+  if (slot?.releasing) {
+    await cleanup(ctx, env);
+    return unavailable();
+  }
   if (current) {
     // 复用运行中的容器时，同名再次提交可能被收单。先把名额延到新作业的最晚结束时间，
     // 续不上就不转发：此时还没收单，返回可重试的状态，不能让新作业在名额过期后继续运行。
@@ -171,21 +208,30 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
   } else {
     const renderId = ctx.id.name;
     if (!renderId) return unavailable();
-    slot = { renderId, token: crypto.randomUUID() };
-    // 先记录本次申请。即使协调者已发放但响应丢失，闹钟也能按原标识归还。
-    await storage.setAlarm(Date.now() + startupMs);
+    // 旧标识没有预热截止，按原格式归还，避免赋予代次后把一小时撤销期缩成 40 秒。
+    if (slot && (slot.warmUntil ?? 0) <= Date.now()) {
+      await cleanup(ctx, env);
+      slot = undefined;
+    }
+    slot ??= { renderId, token: crypto.randomUUID(), warmUntil: Date.now() + startupMs };
+    const warmUntil = slot.warmUntil!;
+    end = Math.min(end, warmUntil);
+    slot.generation = (slot.generation ?? 0) + 1;
+    // 重派只能消费首次预热剩余的时间，申请回包丢失也能按原标识回收。
+    await storage.setAlarm(warmUntil);
     await storage.delete("job");
     await storage.put("slot", slot);
-    // 先覆盖冷启动和等候收单的时间，收到 202 后再按实际截止时间校准。
-    const expiresAt = Date.now() + startupMs + forwardMs + jobTimeout(env) + graceMs;
-    if (!await updateSlot(env, slot, expiresAt)) {
+    // 先覆盖整轮。新协议收单后无需再等协调者，旧路径仍按实际截止时间校准。
+    const expiresAt = incoming
+      ? warmUntil + addressMs + incoming.execution.timeoutMs + graceMs
+      : warmUntil + forwardMs + jobTimeout(env) + graceMs;
+    if (Date.now() >= end) return unavailable();
+    if (!await bounded(end - Date.now(), () => updateSlot(env, slot!, expiresAt))) {
       // 对象可能在上次启动途中重建，不能让尚未收单的进程失去回收闹钟。
-      if (!container.running) {
-        await storage.delete("slot");
-        await storage.deleteAlarm();
-      }
+      if (!container.running) await cleanup(ctx, env);
       return new Response(null, { status: 429 });
     }
+    if (Date.now() >= end) return unavailable();
     try {
       if (!container.running) {
         container.start({
@@ -200,9 +246,50 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
       await cleanup(ctx, env);
       return unavailable();
     }
-    if (!await ready(container)) {
-      await cleanup(ctx, env);
+    if (!await ready(container, incoming ? end : warmUntil)) {
+      // 保留启动前已安排的回收闹钟，下一次请求可以直接使用预热中的实例。
+      if (Date.now() >= warmUntil) await cleanup(ctx, env);
       return unavailable();
+    }
+    if (Date.now() >= end) return unavailable();
+    if (incoming) {
+      const record = incoming;
+      const by = Math.min(Date.now() + forwardMs, end);
+      headers.set("x-render-attempt", record.execution.id);
+      headers.set("x-render-generation", String(slot.generation));
+      headers.set("x-render-until", String(record.history[0]!.expiresAt));
+      // 暂存时容器时钟可能偏快。宿主仍按原期限拒绝迟到的响应，不为其签发启动指令。
+      headers.set("x-render-by", String(by + startClockSkewMs));
+      const response = await bounded(by - Date.now(), signal => container.getTcpPort(8080).fetch(origin + "/prepare",
+        new Request(origin + "/prepare", { method: "POST", headers, body, signal, redirect: "manual" })));
+      if (![202, 404, 409].includes(response.status) && Date.now() < by) return response;
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 404) {
+        state.uncertain = true;
+        const busy = await busyCount(container, 2_000);
+        if (busy === 0 || !container.running) {
+          await cleanup(ctx, env);
+          return unavailable();
+        }
+        // 不兼容镜像也可能仍在执行旧作业，交给旧版回收流程。
+        const deadline = Date.now() + jobTimeout(env);
+        await storage.put<Job>("job", { deadline });
+        await schedule(ctx, deadline);
+        return busy === undefined ? unknown() : new Response(null, { status: 409 });
+      }
+      if (Date.now() >= by || response.status !== 202) return unavailable();
+      // 事务回调结束到持久提交确认之间仍可能超时，外层不能宣称未收单。
+      state.uncertain = true;
+      await storage.transaction(async txn => {
+        await txn.put("receipt", record);
+        await txn.setAlarm(Date.now());
+        if (Date.now() >= end) {
+          state.uncertain = false;
+          throw new Error("受理超时");
+        }
+      });
+      // 申请时的租期已覆盖整轮，执行由闹钟启动，不依赖请求连接，也无需等待校准。
+      return Response.json({ accepted: true }, { status: 202 });
     }
     // 收单响应丢失时，按可能已收单处理，交给健康检查回收。
     const deadline = Date.now() + jobTimeout(env);
@@ -210,8 +297,9 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     await schedule(ctx, deadline);
   }
 
-  const response = await bounded(forwardMs, signal => container.getTcpPort(8080).fetch(
-    origin + "/run", new Request(request, { signal, redirect: "manual" }),
+  if (Date.now() >= end) return unavailable();
+  const response = await bounded(Math.min(forwardMs, end - Date.now()), signal => container.getTcpPort(8080).fetch(
+    origin + "/run", new Request(request.url, { method: "POST", headers, body, signal, redirect: "manual" }),
   ));
   // 只有新收单才重置时限。重复提交的 409 或参数错误均不延长已有作业，名额也收回到原作业的回收时间。
   const deadline = response.status === 202 ? Date.now() + jobTimeout(env) : current?.deadline;
@@ -219,6 +307,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request): Pr
     await storage.put<Job>("job", { deadline: deadline! });
     await schedule(ctx, deadline!);
   }
+  if (!current && response.status >= 400) await storage.delete("job");
   // 校准只会缩短转发前预留的租期，失败时名额仍覆盖作业，记录警告即可；
   // 已收单时不能因协调者暂时不可用把 202 改成可重试的 503。
   if (slot && deadline !== undefined) {
@@ -255,7 +344,8 @@ export class RenderContainer {
   }
 
   fetch(request: Request): Promise<Response> {
-    return this.enqueue(() => submit(this.ctx, this.env, request)).catch(unavailable);
+    const start = Number(request.headers.get(dispatchHeader) ?? Date.now());
+    return respondBy(start + 39_000, state => this.enqueue(() => submit(this.ctx, this.env, request, start, state)));
   }
 
   alarm(): Promise<void> {

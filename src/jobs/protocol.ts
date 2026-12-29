@@ -1,3 +1,8 @@
+import { Buffer } from "node:buffer";
+// 宿主确认未启动后，给最后一次查询和超时通知留出时间。
+export const startReserveMs = 8_000;
+export const startClockSkewMs = 30_000;
+
 const idPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface BaseJob {

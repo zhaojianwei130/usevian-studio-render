@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { manifestMaxBytes, probeForCallback } from "../executor/local.ts";
 import { renderStill } from "../executor/still.ts";
 import { transcode } from "../executor/transcode.ts";
-import { callback } from "./callback.ts";
+import { callback, type Terminal } from "./callback.ts";
 import { compose } from "./executor.ts";
 import { JobError, type Job } from "./protocol.ts";
 import { download, outputFile, upload } from "./transfer.ts";
@@ -16,11 +16,11 @@ interface Limits {
 const now = () => Math.floor(performance.now());
 
 async function execute(job: Job, limits: Limits, dir: string, signal: AbortSignal, start: number,
-  inflight: Set<Promise<void>>) {
+  inflight: Set<Promise<unknown>>, callbackUntil: number) {
   const progress = (stage: string, percent = 0) => {
     if (signal.aborted) return;
     // 进度只发一次且不重试，但必须跟踪：终态通知要等它们落定，接收方才不会先收到终态再收到旧进度。
-    const sending = callback(job, "progress", { stage, percent });
+    const sending = callback(job, "progress", { stage, percent }, callbackUntil);
     inflight.add(sending);
     void sending.finally(() => inflight.delete(sending));
   };
@@ -105,13 +105,14 @@ async function execute(job: Job, limits: Limits, dir: string, signal: AbortSigna
   return { kind: job.kind, outputs, probe: metadata, timings: finish(composed) };
 }
 
-export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
+export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal, callbackUntil = Infinity): Promise<Terminal> {
   const start = now();
   const deadline = new AbortController();
+  // 冷启动、排队和通知只影响凭据寿命，执行从这里独立计时。
   const timer = setTimeout(() => deadline.abort(new JobError("timeout")), job.timeout_ms);
   const signal = AbortSignal.any([shutdown, deadline.signal]);
   let result: Awaited<ReturnType<typeof execute>> | JobError;
-  const inflight = new Set<Promise<void>>();
+  const inflight = new Set<Promise<unknown>>();
   try {
     await mkdir(limits.workRoot, { recursive: true, mode: 0o700 });
     const dir = join(await realpath(limits.workRoot), job.render_id);
@@ -119,11 +120,14 @@ export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
     await mkdir(dir, { mode: 0o700 });
     try {
       signal.throwIfAborted();
-      result = await execute(job, limits, dir, signal, start, inflight);
+      result = await execute(job, limits, dir, signal, start, inflight, callbackUntil);
+      signal.throwIfAborted();
+      // 最后一项上传已成功，清理跨过截止时间不能推翻结果。
+      clearTimeout(timer);
     } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+        .catch(() => console.warn("作业目录清理失败", job.render_id));
     }
-    signal.throwIfAborted();
   } catch (error) {
     const reason = signal.aborted ? signal.reason : error;
     result = reason instanceof JobError ? reason : new JobError("internal");
@@ -132,6 +136,6 @@ export async function runJob(job: Job, limits: Limits, shutdown: AbortSignal) {
   }
   // 每次进度请求最多等待 progressCallbackBudgetMs，宿主宽限已把这段时间算进去。
   await Promise.allSettled(inflight);
-  if (result instanceof JobError) await callback(job, "failed", result.payload());
-  else await callback(job, "done", result);
+  if (result instanceof JobError) return { event: "failed", data: result.payload() };
+  return { event: "done", data: result };
 }

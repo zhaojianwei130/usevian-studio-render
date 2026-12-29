@@ -33,6 +33,8 @@ export interface RenderContext {
     get<T>(key: string): Promise<T | undefined>;
     put<T>(key: string, value: T): Promise<void>;
     delete(key: string): Promise<boolean>;
+    // 收单记录和唤醒执行的闹钟必须同时生效或同时回滚。
+    transaction<T>(run: (txn: Pick<RenderContext["storage"], "put" | "setAlarm">) => Promise<T>): Promise<T>;
     setAlarm(ms: number): Promise<void>;
     deleteAlarm(): Promise<void>;
   };
@@ -43,7 +45,10 @@ interface Namespace {
   get(id: ObjectId): { fetch(request: Request): Promise<Response> };
 }
 
-type SlotTransaction = Pick<RenderContext["storage"], "get" | "put">;
+type SlotTransaction = Pick<RenderContext["storage"], "get" | "put" | "delete" | "setAlarm"> & {
+  getAlarm(): Promise<number | null>;
+  list<T>(options: { prefix: string; limit: number }): Promise<Map<string, T>>;
+};
 
 export interface SlotsContext {
   readonly storage: {

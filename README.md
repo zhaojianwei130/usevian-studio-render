@@ -212,7 +212,11 @@ MP4 采用 H.264 High、`yuv420p`、恒定帧率和 `+faststart`，音轨为 48 
 }
 ```
 
-验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知失败会再按 1、2、4、8、16 秒间隔重试，接收方需按作业去重。
+验签时将 `X-Studio-Timestamp` 的毫秒时间戳、一个英文句点和原始请求体字节依次拼接，以 `callback_token` 为密钥计算 HMAC-SHA256，十六进制结果与 `X-Studio-Signature` 比较。每次通知限时 5 秒，终态通知重试间隔为 1、2、4、8、16 秒。直接运行 Node 的 `/run` 遇到网络异常或任何非 2xx 响应都会重试。仅宿主管理的作业受凭据有效期限制，并将 408、425、429 以外的 4xx 视为永久拒绝。
+
+调用方对同一 `render_id` 只认首个终态。成功已生效后，调用方会忽略后到的失败通知并返回 HTTP 200。宿主确认容器已退出且未取得结果时，通常等 60 秒再补发 `internal`，让调用方先处理在途的成功通知。凭据即将过期时会提前补发。若容器在上传完成后、成功通知发出前崩溃，宿主按 `internal` 处理，调用方用新的 `render_id` 重试。
+
+通过 [Cloudflare 宿主](deploy/cloudflare/README.md) 派发时，入口最多等待 40 秒。202 表示持久受理，429 或明确未受理的 503 可用原标识重派。409 表示重复，带 `admission_unknown` 的 409 表示提交结果未知，须保留原标识核对，不能直接换标识另起作业。首次受理对应的派发起去重 24 小时，换新凭据可补发原终态。每套凭据最多使用 25 分钟。执行开始后独享 `timeout_ms`，冷启动、排队、清理及回调另计。连续三轮各执行 900 秒时总耗时可能接近或超过 50 分钟。直接运行 Node 服务没有宿主持久补偿。
 
 `dist/server/main.js` 启动时已注册 `src/executor` 的真实合成执行器；嵌入使用时可通过 [registerComposeExecutor](src/jobs/executor.ts) 替换实现。执行器须响应 `signal`，产物返回 `outputDir` 内普通文件的绝对路径。未注册时合成报告 `unsupported_feature`。执行器可通过异常的 `code` 报告 `invalid_manifest` 或 `unsupported_feature`，其他执行器错误和媒体探测失败归为 `compose_failed`。
 
