@@ -183,6 +183,10 @@ export async function checkReceipt(ctx: RenderContext, env: Env, r: Receipt, rel
   if (r.target && r.result && (r.retryAt ?? 0) <= Date.now()) {
     const target = { render_id: r.render_id, ...r.target };
     const status = await attempt(target, r.result.event, r.result.data, expiresAt, "manual");
+    // 宿主直接调用单次发送，不经过容器的回调日志。异常和响应都可能含签名地址。
+    if (status !== "sent") {
+      console.warn({ render_id: r.render_id, reason: status === "rejected" ? "宿主补发被拒绝" : "宿主补发失败" });
+    }
     settle(r, status === "exhausted" && Date.now() >= expiresAt ? "expired" : status);
     await storage.put("receipt", r);
   }

@@ -7,7 +7,7 @@ import type { Delivery, Terminal } from "../../src/jobs/callback.ts";
 import type { Receipt } from "../../deploy/cloudflare/receipt.ts";
 import worker, { RenderContainer, RenderSlots } from "../../deploy/cloudflare/worker.ts";
 import { graceMs } from "../../deploy/cloudflare/container.ts";
-import { callback, progressCallbackBudgetMs, terminalCallbackBudgetMs } from "../../src/jobs/callback.ts";
+import { attempt, callback, progressCallbackBudgetMs, terminalCallbackBudgetMs } from "../../src/jobs/callback.ts";
 import { killGraceMs } from "../../src/lib/media-process.ts";
 import type { ContainerPort, Env, RenderContext, SlotsContext } from "../../deploy/cloudflare/types.d.ts";
 
@@ -759,16 +759,17 @@ function managed(slots = coordinator("4"), realExecution = false) {
 }
 
 describe("持久受理与终态补偿", () => {
-  it("按 workerd 构造端口请求，第一次闹钟就能启动，宿主补发也不会跟随重定向", async () => {
-    const h = managed();
-    // Node 允许 error，workerd 的 Request 和绑定 fetch 在请求到达服务之前就会拒绝它。
-    // 同时保留默认的 follow，避免只模拟一种合法取值而漏掉误跟随。
-    class WorkerRequest extends Request {
-      constructor(input: RequestInfo | URL, init?: RequestInit) {
-        super(input, init);
-        if (this.redirect !== "manual" && this.redirect !== "follow") throw new TypeError("Invalid redirect value");
-      }
+  // Node 允许 error，workerd 的 Request 和绑定 fetch 在请求到达服务之前就会拒绝它。
+  // 同时保留默认的 follow，避免只模拟一种合法取值而漏掉误跟随。
+  class WorkerRequest extends Request {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      super(input, init);
+      if (this.redirect !== "manual" && this.redirect !== "follow") throw new TypeError("Invalid redirect value");
     }
+  }
+
+  it("按 workerd 构造端口请求，第一次闹钟就能启动", async () => {
+    const h = managed();
     const port = h.port.fetch.bind(h.port);
     vi.spyOn(h.port, "fetch").mockImplementation(async (url, init) => {
       const req = init instanceof Request ? init : new WorkerRequest(url, init);
@@ -776,17 +777,56 @@ describe("持久受理与终态补偿", () => {
     });
     vi.stubGlobal("Request", WorkerRequest);
     try {
-      h.delivery.mockResolvedValue("exhausted");
-      h.notify.mockResolvedValueOnce(new Response(null, { status: 302 }));
       expect((await h.send()).status).toBe(202);
       await h.fireAlarm();
       expect(h.commands.slice(-2).map(c => c.path)).toEqual(["/status", "/advance"]);
       expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("容器耗尽后按 workerd 构造补发请求，遇到 302 不跟随，退避后重发原终态", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    h.delivery.mockResolvedValue("exhausted");
+    expect((await h.send()).status).toBe(202);
+    await h.fireAlarm();
+    expect(h.start).toHaveBeenCalledOnce();
+    await h.fireAlarm();
+    expect(h.delivery).toHaveBeenCalledOnce();
+    expect(h.commands.at(-1)).toMatchObject({ path: "/status", status: "exhausted" });
+    const saved = (await h.ctx.storage.get<Receipt>("receipt"))!;
+    expect(saved.execution).toBeUndefined();
+    expect(saved.result).toEqual(h.result);
+    expect(saved.retryAt).toBe(Date.now() + 10_000);
+    expect(h.alarm()).toBe(saved.retryAt);
+    expect(h.notify).not.toHaveBeenCalled();
+
+    // 只在补发阶段模拟 workerd，避免端口构造失败掩盖补发回归。
+    vi.stubGlobal("Request", WorkerRequest);
+    try {
+      // 对照修复前的选项。凭据有效，但构造请求就失败，根本到不了全局 fetch。
+      expect(await attempt(h.job, h.result.event, h.result.data, saved.history[0]!.expiresAt, "error")).toBe("exhausted");
+      expect(h.notify).not.toHaveBeenCalled();
+      h.notify.mockResolvedValueOnce(new Response(null, {
+        status: 302, headers: { Location: "https://other.invalid/redirect" },
+      }));
       await h.fireAlarm();
       expect(h.notify).toHaveBeenCalledOnce();
       expect((h.notify.mock.calls[0]![0] as Request).redirect).toBe("manual");
+      expect(log.mock.calls).toEqual([[{ render_id: h.job.render_id, reason: "宿主补发失败" }]]);
+      expect(h.alarm()).toBe(Date.now() + 20_000);
       await h.fireAlarm();
       expect(h.notify).toHaveBeenCalledTimes(2);
+      for (const [input, init] of h.notify.mock.calls) {
+        const req = input as Request;
+        expect(init?.redirect ?? req.redirect).toBe("manual");
+        expect(req.url).toBe(h.job.callback_url.replace("/cb", "/cb/done"));
+        expect(await req.json()).toMatchObject(h.result.data);
+      }
+      expect((await h.ctx.storage.get<Receipt>("receipt"))!.target).toBeUndefined();
+      expect(log).toHaveBeenCalledOnce();
       expect(h.start).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
@@ -882,6 +922,7 @@ describe("持久受理与终态补偿", () => {
 
   it("永久拒绝后停止补发并清除凭据", async () => {
     const h = managed();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     h.notify.mockResolvedValue(new Response(null, { status: 410 }));
     await h.send();
     h.container.running = false;
@@ -890,6 +931,7 @@ describe("持久受理与终态补偿", () => {
     expect(JSON.stringify(await h.ctx.storage.get("receipt"))).not.toContain("private");
     await h.fireAlarm();
     expect(h.notify).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toEqual([[{ render_id: h.job.render_id, reason: "宿主补发被拒绝" }]]);
     expect(h.alarm()).toBeUndefined();
   });
 
