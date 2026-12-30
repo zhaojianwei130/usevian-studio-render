@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // node scripts/e2e-container.mjs。可用 WRANGLER_BIN 指定支持命名镜像的 Wrangler。
+// node scripts/e2e-container.mjs --cleanup <UUID> 仅清理本机 Docker 中该次验收的资源。
 // Docker Desktop 用 host.docker.internal，原生 Linux 可用 E2E_HOST 指定宿主机的 Docker 网桥地址。
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -12,27 +13,39 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { fixture, scene } from "../src/lib/__tests__/manifest-fixtures.ts";
+
+const cliArgs = process.argv.slice(2);
+const cleanupOnly = cliArgs.length > 0;
+// UUID 会用于 Docker 名称过滤和删除前的名称匹配，不能接受前缀或正则表达式。
+if (cleanupOnly && (cliArgs.length !== 2 || cliArgs[0] !== "--cleanup" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cliArgs[1]))) {
+  console.error("用法：node scripts/e2e-container.mjs [--cleanup <完整 UUID>]");
+  process.exit(2);
+}
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 const deploy = join(root, "deploy/cloudflare");
-const id = randomUUID();
+const id = cleanupOnly ? cliArgs[1].toLowerCase() : randomUUID();
 const secret = () => randomBytes(32).toString("hex");
 const key = secret(), token = secret(), prefix = "/" + secret();
 const stop = new AbortController();
 const { signal } = stop;
 const done = Promise.withResolvers();
 const label = "usevian.render.e2e=" + id;
-let stage, dir, child, closed, video, source, dockerStarted = false;
+let stage, dir, child, closed, video, source;
 const fail = reason => stop.abort(reason);
 function mark(value) {
   stage = value;
   console.log("[容器验收]", stage);
 }
-const timer = setTimeout(() => fail("总时限 110 秒已到"), 110_000);
-process.once("SIGINT", () => fail("用户中断"));
-process.once("SIGTERM", () => fail("收到终止信号"));
+// 收尾期间再次中断也要等清理完成，不能让进程直接退出。
+for (const [name, reason] of [["SIGINT", "用户中断"], ["SIGTERM", "收到终止信号"]]) {
+  process.on(name, () => {
+    process.exitCode = 1;
+    fail(reason);
+  });
+}
 
 async function wranglerBin() {
   const dirs = [join(root, "node_modules/.bin"), join(deploy, "node_modules/.bin"), ...process.env.PATH.split(delimiter)];
@@ -51,7 +64,8 @@ async function wranglerBin() {
   return bin;
 }
 
-function manifest() {
+async function manifest() {
+  const { fixture, scene } = await import("../src/lib/__tests__/manifest-fixtures.ts");
   const m = fixture(320, 180);
   m.assets = { clip: { type: "video", width: 320, height: 180, duration_ms: 3000 } };
   m.scenes = [scene("clip", 3000, 0, { out_ms: 3000 })];
@@ -65,7 +79,7 @@ async function receive(req, res) {
   if (!req.url.startsWith(prefix + "/")) return res.writeHead(404).end();
   if (req.method === "GET" && path === "/manifest") {
     mark("容器下载清单");
-    return res.end(manifest());
+    return res.end(await manifest());
   }
   if (req.method === "GET" && path === "/clip") {
     mark("容器下载素材");
@@ -108,13 +122,6 @@ async function receive(req, res) {
   res.writeHead(200).end();
 }
 
-const server = createServer((req, res) => {
-  receive(req, res).catch(() => {
-    res.writeHead(400).end();
-    fail("本机请求处理或回调验签失败");
-  });
-});
-
 async function listen(server, host) {
   server.listen(0, host);
   await once(server, "listening");
@@ -148,19 +155,134 @@ async function startWorker(bin, port) {
     cwd: dir, maxBuffer: 16 * 1024 ** 2,
     env: { ...process.env, WRANGLER_SEND_METRICS: "false", WRANGLER_LOG_PATH: join(dir, "logs"), CI: "1" },
   });
-  dockerStarted = true;
-  closed = new Promise(resolve => child.once("close", resolve));
+  closed = new Promise(resolve => child.once("close", () => resolve(true)));
   child.once("error", () => fail("无法启动 Wrangler"));
   child.once("exit", () => fail("wrangler dev 提前退出，请核对命名镜像配置、Docker 和构建缓存"));
 }
 
-async function main() {
+async function stopWorker() {
+  const running = () => child.exitCode === null && child.signalCode === null;
+  if (running()) child.kill("SIGTERM");
+  if (await Promise.race([closed, sleep(3500, false, { ref: false })])) return true;
+  if (running()) child.kill("SIGKILL");
+  return Promise.race([closed, sleep(1500, false, { ref: false })]);
+}
+
+function dockerErrorLine(stderr) {
+  // 不打印异常 message（含完整参数）、后续行、凭据或签名地址。
+  let line = String(stderr ?? "").split(/[\r\n\u2028\u2029]/, 1)[0];
+  for (const value of [key, token, prefix.slice(1)]) line = line.replaceAll(value, "[已隐藏]");
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value && /key|token|secret|passw|auth|credential|cookie/i.test(name)) {
+      line = line.replaceAll(value, "[已隐藏]");
+    }
+  }
+  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[地址已隐藏]")
+    .replace(/((?:authorization|cookie|token|secret|password|passwd|key|auth|signature)["']?\s*[:=]\s*|(?:bearer|basic)\s+).*/i, "$1[已隐藏]")
+    .replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 500) || "（空）";
+}
+
+async function dockerOutput(args, options) {
+  const command = "docker " + args.slice(0, ["image", "context", "network"].includes(args[0]) ? 2 : 1).join(" ");
+  if (options.timeout <= 0) {
+    // execFile 的 timeout 为 0 表示无限等待。
+    console.error(command + " 未执行，清理总时限已到，退出码=无，stderr 首行=（空）");
+    throw new Error("清理总时限已到");
+  }
+  try {
+    // 保留调用者的 PATH、DOCKER_HOST 和 DOCKER_CONFIG，不使用 Wrangler 的工作目录。
+    return (await run("docker", args, options)).stdout.trim();
+  } catch (error) {
+    const timeout = error.killed && error.signal === "SIGKILL" && !error.code
+      ? "，超时 " + options.timeout + "ms" : "";
+    const killed = error.signal ? "，信号=" + error.signal : "";
+    console.error(command + " 失败，退出码=" + (error.code ?? "无") + killed + timeout +
+      "，stderr 首行=" + dockerErrorLine(error.stderr));
+    throw error;
+  }
+}
+
+async function localDocker(options) {
+  // 显式的 Docker 上下文优先于 DOCKER_HOST。独立清理也必须限定在本机。
+  const endpoint = (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) ||
+    await dockerOutput(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], options);
+  return endpoint.startsWith("unix://");
+}
+
+async function cleanDocker() {
+  // 作业的 signal 可能已中止。给慢速 CLI 独立的时限，并为删除后的两轮复查留出时间。
+  const limit = 15_000;
+  const deadline = performance.now() + 180_000;
+  const options = () => ({
+    timeout: Math.min(limit, Math.floor(deadline - performance.now())), killSignal: "SIGKILL",
+  });
+  if (cleanupOnly && !await localDocker(options())) {
+    console.error("拒绝清理，需要本机 Docker 的 Unix 套接字");
+    return false;
+  }
+  const docker = async args => {
+    try {
+      const stdout = await dockerOutput(args, options());
+      return stdout.split(/\r?\n/).filter(Boolean);
+    } catch {
+      // Wrangler 可能已抢先删除。只有后续查询成功且为空才能确认清理。
+      return null;
+    }
+  };
+  const list = filter => docker(["ps", "-a", "--no-trunc", "--filter", filter, "--format", "{{.ID}} {{.Names}}"]);
+  const byLabel = "label=" + label;
+  let empty = 0;
+  let lastNames = [];
+  const rounds = 8;
+  for (let round = 1; round <= rounds; round++) {
+    // workerd 的代理不继承镜像标签，而且可能晚于 Wrangler 退出才出现。
+    await sleep(400);
+    // 避免三个 Docker CLI 同时争用繁忙的本机守护进程。
+    const labeled = await list(byLabel);
+    const named = await list("name=" + id);
+    const images = await docker(["image", "ls", "--no-trunc", "--filter", byLabel,
+      "--format", "{{.Repository}} {{.Tag}} {{.ID}}"]);
+    const ids = new Set();
+    const remaining = new Set();
+    for (const row of [...(labeled ?? []), ...(named ?? [])]) {
+      const [container, name] = row.split(/[\s,]+/);
+      // 标签只能帮助发现容器。名称不符时只报告，绝不删除。
+      remaining.add(name);
+      if (name.includes(id)) ids.add(container);
+    }
+    if (labeled && named) lastNames = [...remaining];
+    const refs = new Set();
+    for (const row of images ?? []) {
+      const [repo, tag, image] = row.split(/\s+/);
+      if (repo === "cloudflare/proxy-everything" || repo.endsWith("/cloudflare/proxy-everything")) continue;
+      // 同一镜像可能有多个标签，逐个解除引用。仅无标签的本次镜像才按完整 ID 回收。
+      if (repo === "<none>" && tag === "<none>") refs.add(image);
+      else if (tag !== "<none>") refs.add(repo + ":" + tag);
+    }
+    empty = labeled && named && images && !remaining.size && !refs.size ? empty + 1 : 0;
+    if (empty >= 2) return true;
+    if (round === rounds || performance.now() >= deadline) {
+      console.error("Docker 清理未确认，本次标签 " + label);
+      if (labeled && named) console.error("残留容器名：" + (lastNames.join("、") || "未发现"));
+      else {
+        const known = new Set([...lastNames, ...remaining]);
+        console.error("残留容器查询失败，最近查到的容器名：" + ([...known].join("、") || "未知"));
+      }
+      if (refs.size) console.error("残留镜像：" + [...refs].join("、"));
+      if (!images) console.error("镜像查询失败");
+      return false;
+    }
+    if (ids.size) await docker(["rm", "-f", ...ids]);
+    if (refs.size) await docker(["image", "rm", "--no-prune", ...refs]);
+  }
+}
+
+async function main(server) {
   mark("检查 Wrangler 配置支持");
   const bin = await wranglerBin();
   mark("检查本机 Docker 和宿主机地址");
-  const docker = async args => (await run("docker", args, { signal })).stdout.trim();
-  const endpoint = process.env.DOCKER_HOST || await docker(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
-  if (!endpoint.startsWith("unix://")) {
+  const docker = args => dockerOutput(args, { signal });
+  if (!await localDocker({ signal })) {
     fail("需要本机 Docker 的 Unix 套接字");
     signal.throwIfAborted();
   }
@@ -218,33 +340,38 @@ async function main() {
   mark("通过，done 签名、作业标识、成片大小和 SHA-256 一致");
 }
 
-try {
-  await main();
-} catch {
-  console.error("验收失败，阶段 " + stage + "，" + (signal.reason || "本机操作失败"));
-  process.exitCode = 1;
-} finally {
-  clearTimeout(timer);
-  server.close();
-  server.closeAllConnections();
-  if (child && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGTERM");
-    await Promise.race([closed, sleep(3500, undefined, { ref: false })]);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  }
+if (!cleanupOnly) {
+  const timer = setTimeout(() => fail("总时限 110 秒已到"), 110_000);
+  const server = createServer((req, res) => {
+    receive(req, res).catch(() => {
+      res.writeHead(400).end();
+      fail("本机请求处理或回调验签失败");
+    });
+  });
   try {
-    if (dockerStarted) {
-      const args = ["--filter", "label=" + label, "--quiet"];
-      const docker = async args => (await run("docker", args, { timeout: 3000 })).stdout.trim().split(/\s+/).filter(Boolean);
-      const containers = await docker(["ps", "-a", ...args]);
-      if (containers.length) await docker(["rm", "-f", ...containers]);
-      const images = await docker(["image", "ls", ...args]);
-      if (images.length) await docker(["image", "rm", ...new Set(images)]);
-    }
+    await main(server);
   } catch {
-    console.error("Docker 清理未确认，本次标签 " + label);
+    console.error("验收失败，阶段 " + stage + "，" + (signal.reason || "本机操作失败"));
     process.exitCode = 1;
   } finally {
-    if (dir) await rm(dir, { recursive: true, force: true });
+    clearTimeout(timer);
+    server.close();
+    server.closeAllConnections();
+    if (child && !await stopWorker().catch(() => false)) {
+      console.error("Wrangler 退出未确认");
+      process.exitCode = 1;
+    }
   }
+}
+
+try {
+  if (cleanupOnly || child) {
+    if (!await cleanDocker()) process.exitCode = 1;
+    else if (cleanupOnly) console.log("Docker 清理已确认，本次标签 " + label);
+  }
+} catch {
+  console.error("Docker 清理未确认，本次标签 " + label);
+  process.exitCode = 1;
+} finally {
+  if (dir) await rm(dir, { recursive: true, force: true });
 }
