@@ -4,6 +4,10 @@ import { addressMs, graceMs, checkReceipt, duplicate, receipt, type Receipt } fr
 import { updateSlot, type Slot } from "./slots.ts";
 import type { Container, Env, InstanceType, RenderContext } from "./types.d.ts";
 
+// 仅本机端到端脚本的临时 Wrangler 配置在打包时定义。请求头和运行时变量都不能放宽生产校验。
+declare const __RENDER_LOCAL_E2E__: boolean;
+const localHttp = typeof __RENDER_LOCAL_E2E__ !== "undefined" && __RENDER_LOCAL_E2E__ === true;
+
 const origin = "http://localhost:8080";
 const startupMs = 60_000;
 const forwardMs = 10_000;
@@ -148,7 +152,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request, sta
   if (value?.callback_url !== undefined) {
     let parsed;
     try {
-      parsed = parseJob(value, false);
+      parsed = parseJob(value, localHttp);
     } catch (error) {
       return Response.json({ code: "bad_request", message: error instanceof Error ? error.message : "请求无效" },
         { status: 400 });
@@ -237,7 +241,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request, sta
         container.start({
           image: container.images.base,
           instance: instanceType(env),
-          env: { RENDER_KEY: env.RENDER_KEY, PORT: "8080", MAX_JOBS: "1" },
+          env: { RENDER_KEY: env.RENDER_KEY, PORT: "8080", MAX_JOBS: "1", ...(localHttp && { ALLOW_HTTP: "1" }) },
           enableInternet: true,
         });
         watch(ctx);

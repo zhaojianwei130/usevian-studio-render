@@ -759,6 +759,53 @@ function managed(slots = coordinator("4"), realExecution = false) {
 }
 
 describe("持久受理与终态补偿", () => {
+  it("按 workerd 构造端口请求，第一次闹钟就能启动，宿主补发也不会跟随重定向", async () => {
+    const h = managed();
+    // Node 允许 error，workerd 的 Request 和绑定 fetch 在请求到达服务之前就会拒绝它。
+    // 同时保留默认的 follow，避免只模拟一种合法取值而漏掉误跟随。
+    class WorkerRequest extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        super(input, init);
+        if (this.redirect !== "manual" && this.redirect !== "follow") throw new TypeError("Invalid redirect value");
+      }
+    }
+    const port = h.port.fetch.bind(h.port);
+    vi.spyOn(h.port, "fetch").mockImplementation(async (url, init) => {
+      const req = init instanceof Request ? init : new WorkerRequest(url, init);
+      return port(url, req);
+    });
+    vi.stubGlobal("Request", WorkerRequest);
+    try {
+      h.delivery.mockResolvedValue("exhausted");
+      h.notify.mockResolvedValueOnce(new Response(null, { status: 302 }));
+      expect((await h.send()).status).toBe(202);
+      await h.fireAlarm();
+      expect(h.commands.slice(-2).map(c => c.path)).toEqual(["/status", "/advance"]);
+      expect(h.start).toHaveBeenCalledOnce();
+      await h.fireAlarm();
+      expect(h.notify).toHaveBeenCalledOnce();
+      expect((h.notify.mock.calls[0]![0] as Request).redirect).toBe("manual");
+      await h.fireAlarm();
+      expect(h.notify).toHaveBeenCalledTimes(2);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("查询异常只记录标识和固定原因，下次闹钟仍可启动", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await h.send();
+    vi.spyOn(h.port, "fetch").mockRejectedValueOnce(new Error(h.job.callback_url));
+    await h.fireAlarm();
+    expect(log.mock.calls).toEqual([[{ render_id: h.job.render_id, reason: "/status 请求失败" }]]);
+    expect(h.start).not.toHaveBeenCalled();
+    expect(h.alarm()).toBe(Date.now() + 5_000);
+    await h.fireAlarm();
+    expect(h.start).toHaveBeenCalledOnce();
+  });
+
   it("强杀后宿主重建仍用原令牌签名补发一次失败", async () => {
     const h = managed();
     h.start.mockReturnValueOnce(new Promise(() => {}));

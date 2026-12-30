@@ -77,22 +77,31 @@ type Report =
   | { status: "prepared" | "running" | "lost" }
   | { status: "sending" | Delivery; result: Terminal };
 
-async function command(ctx: RenderContext, env: Env, id: string, action: "/status" | "/advance"): Promise<Report | undefined> {
+async function command(ctx: RenderContext, env: Env, r: Receipt, action: "/status" | "/advance"): Promise<Report | undefined> {
+  // 原始异常可能带有地址和请求头。只记录指令和固定分类，失败仍由下一次闹钟核实。
+  const warn = (reason: string) => console.warn({ render_id: r.render_id, reason: action + " " + reason });
+  let reading = false;
+  let signal: AbortSignal | undefined;
   try {
-    return await bounded<Report | undefined>(queryMs, async signal => {
+    return await bounded<Report | undefined>(queryMs, async abort => {
+      signal = abort;
+      // workerd 在发送前就会拒绝 redirect: "error"。手动处理也不能把内部头转发到重定向目标。
       const response = await ctx.container.getTcpPort(8080).fetch("http://localhost:8080" + action, {
-        method: "POST", redirect: "error", signal,
-        headers: { "x-render-key": env.RENDER_KEY, "x-render-attempt": id },
+        method: "POST", redirect: "manual", signal,
+        headers: { "x-render-key": env.RENDER_KEY, "x-render-attempt": r.execution!.id },
       });
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
+        if (signal.aborted) return;
+        warn(response.status === 409 ? "执行标识失效" : response.status === 401 ? "鉴权失败" : "响应状态异常");
         if (response.status === 409) return { status: "lost" };
         return;
       }
+      reading = true;
       return await response.json() as Report;
     });
   } catch {
-    // 查询失败不能推断进程已死。
+    warn(signal?.aborted ? "超时" : reading ? "读取响应失败" : "请求失败");
   }
 }
 
@@ -111,12 +120,12 @@ function settle(r: Receipt, status: Delivery | "expired") {
 // 返回下次必须核实的截止点。查询失败不代表容器死亡。
 async function progress(ctx: RenderContext, env: Env, r: Receipt) {
   const execution = r.execution!;
-  const { id, timeoutMs } = execution;
+  const { timeoutMs } = execution;
   const until = r.history[0]!.expiresAt;
   const startBy = until - startReserveMs;
   const save = () => ctx.storage.put("receipt", r);
   const queriedAt = Date.now();
-  const report = ctx.container.running ? await command(ctx, env, id, "/status") : undefined;
+  const report = ctx.container.running ? await command(ctx, env, r, "/status") : undefined;
   const alive = ctx.container.running && report?.status !== "lost";
   if (report?.status === "sending" && !r.result) {
     r.result = report.result;
@@ -136,7 +145,7 @@ async function progress(ctx: RenderContext, env: Env, r: Receipt) {
       // 端口超时后指令仍可能迟到。按最晚可能启动的时刻预留完整执行和清理时间。
       execution.fallbackAt = startBy + timeoutMs + graceMs;
       await save();
-      if (Date.now() < startBy) await command(ctx, env, id, "/advance");
+      if (Date.now() < startBy) await command(ctx, env, r, "/advance");
       return startBy;
     }
     // 作业启动窗口已关闭，确认未执行就不再等假定的执行截止。
@@ -173,7 +182,7 @@ export async function checkReceipt(ctx: RenderContext, env: Env, r: Receipt, rel
   }
   if (r.target && r.result && (r.retryAt ?? 0) <= Date.now()) {
     const target = { render_id: r.render_id, ...r.target };
-    const status = await attempt(target, r.result.event, r.result.data, expiresAt);
+    const status = await attempt(target, r.result.event, r.result.data, expiresAt, "manual");
     settle(r, status === "exhausted" && Date.now() >= expiresAt ? "expired" : status);
     await storage.put("receipt", r);
   }

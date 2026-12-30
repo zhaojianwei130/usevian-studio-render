@@ -15,7 +15,10 @@ export const progressCallbackBudgetMs = attemptTimeoutMs;
 export const terminalCallbackBudgetMs =
   terminalDelays.reduce((sum, delay) => sum + delay, 0) + terminalDelays.length * attemptTimeoutMs;
 
-export function signedCallback(job: Target, event: Event, data: object) {
+// Node 默认拒绝重定向。宿主只能用 manual，3xx 仍按未送达处理，绝不跟随。
+type Redirect = "error" | "manual";
+
+export function signedCallback(job: Target, event: Event, data: object, redirect: Redirect = "error") {
   const endpoint = new URL(job.callback_url);
   endpoint.pathname = endpoint.pathname.replace(/\/+$/, "") + "/" + event;
   const body = Buffer.from(JSON.stringify({ job_id: job.job_id, render_id: job.render_id, ...data }));
@@ -23,7 +26,7 @@ export function signedCallback(job: Target, event: Event, data: object) {
   const signature = createHmac("sha256", job.callback_token)
     .update(timestamp + ".").update(body).digest("hex");
   return new Request(endpoint, {
-    method: "POST", body, redirect: "error",
+    method: "POST", body, redirect,
     headers: {
       "Content-Type": "application/json",
       "X-Studio-Timestamp": timestamp,
@@ -33,13 +36,13 @@ export function signedCallback(job: Target, event: Event, data: object) {
 }
 
 // 容器和宿主按相同的规则重新签名。限流、请求超时和过早请求仍可重试。
-export async function attempt(job: Target, event: Event, data: object, until: number): Promise<Delivery> {
+export async function attempt(job: Target, event: Event, data: object, until: number, redirect?: Redirect): Promise<Delivery> {
   const ms = Math.min(attemptTimeoutMs, until - Date.now());
   if (ms <= 0) return "exhausted";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    const response = await fetch(signedCallback(job, event, data), { signal: controller.signal });
+    const response = await fetch(signedCallback(job, event, data, redirect), { signal: controller.signal });
     void response.body?.cancel().catch(() => {});
     if (response.ok) return "sent";
     // 只有宿主管理的作业带凭据截止时间。直接 /run 没有宿主补偿，所有非 2xx 都按原节奏重试。
