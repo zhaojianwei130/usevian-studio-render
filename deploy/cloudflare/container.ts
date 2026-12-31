@@ -66,8 +66,22 @@ async function ready(container: Container, end: number): Promise<boolean> {
   return false;
 }
 
-async function release({ container, storage }: RenderContext, env: Env) {
-  if (container.running) await bounded(forwardMs, () => container.destroy());
+const exitWatches = new WeakMap<RenderContext, { reclaiming: boolean; reported: boolean }>();
+
+async function release(ctx: RenderContext, env: Env, saved?: Receipt) {
+  const { container, storage } = ctx;
+  if (container.running) {
+    // destroy 可能先触发监视器再返回。只有销毁前已取得终态才是正常回收，
+    // 不能等退出后再查回执，否则强杀后补写的 internal 会掩盖真正的异常。
+    const exit = saved?.result && exitWatches.get(ctx);
+    if (exit) exit.reclaiming = true;
+    try {
+      await bounded(forwardMs, () => container.destroy());
+    } catch (error) {
+      if (exit) exit.reclaiming = false;
+      throw error;
+    }
+  }
   // 闹钟唤醒时对象可能已经重建，从持久化记录找回本次启动的名额。
   const slot = await storage.get<Slot>("slot");
   if (slot) {
@@ -101,7 +115,7 @@ async function schedule({ storage }: RenderContext, deadline: number) {
 export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   const { container, storage } = ctx;
   const saved = await storage.get<Receipt>("receipt");
-  if (saved) return checkReceipt(ctx, env, saved, () => release(ctx, env));
+  if (saved) return checkReceipt(ctx, env, saved, () => release(ctx, env, saved));
   // 升级前的记录没有回调凭据，保留原有健康检查和关停宽限。
   const job = await storage.get<Job>("job");
   if (!container.running || !job) return cleanup(ctx, env);
@@ -127,9 +141,13 @@ export async function checkJob(ctx: RenderContext, env: Env): Promise<void> {
   }
 }
 
-function watch({ id, container }: RenderContext) {
-  const render_id = id.name;
-  void container.monitor().catch(() => {
+function watch(ctx: RenderContext, exit = { reclaiming: false, reported: false }) {
+  const render_id = ctx.id.name;
+  // 每次启动都换一份状态。旧监视器可能在下一轮收单后才收到退出通知。
+  exitWatches.set(ctx, exit);
+  void ctx.container.monitor().catch(() => {
+    if (exit.reclaiming || exit.reported) return;
+    exit.reported = true;
     // 退出异常可能携带地址或参数，只输出固定分类。
     console.error({ render_id, reason: "容器异常退出" });
   });
@@ -168,7 +186,7 @@ export async function submit(ctx: RenderContext, env: Env, request: Request, sta
       return incoming ? duplicate(ctx, saved, incoming) : new Response(null, { status: 409 });
     }
     // 即使清理闹钟滞后，也先收尾上一轮，不给旧凭据续期。
-    await checkReceipt(ctx, env, saved, () => release(ctx, env));
+    await checkReceipt(ctx, env, saved, () => release(ctx, env, saved));
     return unavailable();
   }
   const legacy = await storage.get<Job>("job");
@@ -336,8 +354,8 @@ export class RenderContainer {
   constructor(ctx: RenderContext, env: Env) {
     this.ctx = ctx;
     this.env = env;
-    // 对象重建时容器可能还在执行，原对象的监视器已失效。
-    if (ctx.container.running) watch(ctx);
+    // 对象重建时重新监听。若还在同一上下文，多个监听共享本次启动的退出状态。
+    if (ctx.container.running) watch(ctx, exitWatches.get(ctx));
   }
 
   // DO 等待网络时可交错处理事件。串行化收单与回收，避免旧的空闲探测销毁刚收单的容器。

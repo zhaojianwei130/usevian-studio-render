@@ -758,6 +758,121 @@ function managed(slots = coordinator("4"), realExecution = false) {
   return { ...host, job, send, result, prepare, start, delivery, notify, commands, port, machine };
 }
 
+describe("宿主回收与异常退出", () => {
+  it("正常送达后主动销毁，即使监视器先于销毁确认报错也不误报", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.container.destroy.mockImplementationOnce(async () => {
+      h.container.running = false;
+      h.monitor.reject(new Error("主动销毁"));
+      await Promise.resolve();
+    });
+    expect((await h.send()).status).toBe(202);
+    await h.fireAlarm();
+    await h.fireAlarm();
+    expect(h.commands.at(-1)).toMatchObject({ path: "/status", status: "sent" });
+    expect(h.container.destroy).toHaveBeenCalledOnce();
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("运行中异常退出仍记录错误，等待后补发失败通知并按退避重试", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    h.start.mockReturnValueOnce(new Promise(() => {}));
+    h.notify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect((await h.send()).status).toBe(202);
+    await h.objects.get(h.job.render_id)!.alarm();
+    expect(h.start).toHaveBeenCalledOnce();
+    h.container.running = false;
+    h.monitor.reject(new Error(h.job.callback_url));
+    await Promise.resolve();
+    expect(log).toHaveBeenCalledExactlyOnceWith({ render_id: h.job.render_id, reason: "容器异常退出" });
+    await h.fireAlarm();
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.alarm()).toBe(Date.now() + 60_000);
+    await h.fireAlarm();
+    expect(h.notify).toHaveBeenCalledOnce();
+    expect(h.alarm()).toBe(Date.now() + 10_000);
+    await h.fireAlarm();
+    expect(h.notify).toHaveBeenCalledTimes(2);
+    for (const [input] of h.notify.mock.calls) {
+      const req = input as Request;
+      expect(req.url).toBe(h.job.callback_url.replace("/cb", "/cb/failed"));
+      expect(await req.json()).toMatchObject({ code: "internal", retryable: true, render_id: h.job.render_id });
+    }
+  });
+
+  it("同一宿主回收后再收单，旧监视器迟到也只记录新作业的异常退出", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await h.send()).status).toBe(202);
+    const instance = h.objects.get(h.job.render_id)!;
+    await instance.alarm();
+    vi.setSystemTime(h.alarm()!);
+    await instance.alarm();
+    expect(h.container.destroy).toHaveBeenCalledOnce();
+    // 同一标识要等去重期结束才会重新受理。新进程有独立的暂存区和监视器。
+    vi.setSystemTime(h.alarm()!);
+    await instance.alarm();
+    const next = Promise.withResolvers<void>();
+    h.container.monitor.mockReturnValueOnce(next.promise);
+    const execution = createExecution(new Map(), h.start, h.delivery);
+    vi.spyOn(h.machine, "prepare").mockImplementation(execution.prepare);
+    vi.spyOn(h.machine, "command").mockImplementation(execution.command);
+    h.start.mockReturnValueOnce(new Promise(() => {}));
+    h.job.job_id = "下一份作业";
+    expect((await h.send()).status).toBe(202);
+    expect(h.objects.get(h.job.render_id)).toBe(instance);
+    await instance.alarm();
+    expect(h.container.start).toHaveBeenCalledTimes(2);
+    expect(h.start).toHaveBeenCalledTimes(2);
+    expect(h.commands.at(-1)).toMatchObject({ path: "/advance", status: "running" });
+    h.monitor.reject(new Error("上一轮销毁"));
+    await Promise.resolve();
+    expect(log).not.toHaveBeenCalled();
+    h.container.running = false;
+    next.reject(new Error("新进程退出"));
+    await Promise.resolve();
+    expect(log).toHaveBeenCalledExactlyOnceWith({ render_id: h.job.render_id, reason: "容器异常退出" });
+  });
+
+  it("已有终态但销毁失败，随后自行退出仍记录错误", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.container.destroy.mockRejectedValueOnce(new Error("销毁未确认"));
+    expect((await h.send()).status).toBe(202);
+    await h.fireAlarm();
+    await h.fireAlarm();
+    expect(h.container.destroy).toHaveBeenCalledOnce();
+    expect(h.container.running).toBe(true);
+    h.container.running = false;
+    h.monitor.reject(new Error("进程退出"));
+    await Promise.resolve();
+    expect(log).toHaveBeenCalledExactlyOnceWith({ render_id: h.job.render_id, reason: "容器异常退出" });
+  });
+
+  it("尚无终态时强制销毁与异常退出同时发生，仍记录错误并安排失败补发", async () => {
+    const h = managed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await h.send()).status).toBe(202);
+    const instance = h.objects.get(h.job.render_id)!;
+    // 执行标识丢失时必须先销毁，再生成兜底失败，不能拿后写的失败掩盖退出。
+    vi.spyOn(h.port, "fetch").mockResolvedValueOnce(new Response(null, { status: 409 }));
+    h.container.destroy.mockImplementationOnce(async () => {
+      h.container.running = false;
+      h.monitor.reject(new Error("进程退出"));
+    });
+    await instance.alarm();
+    expect(h.container.destroy).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith({ render_id: h.job.render_id, reason: "容器异常退出" });
+    expect(h.alarm()).toBe(Date.now() + 60_000);
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+});
+
 describe("持久受理与终态补偿", () => {
   // Node 允许 error，workerd 的 Request 和绑定 fetch 在请求到达服务之前就会拒绝它。
   // 同时保留默认的 follow，避免只模拟一种合法取值而漏掉误跟随。
